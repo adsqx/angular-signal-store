@@ -4,8 +4,7 @@ import JsnqPipeline from '@adsq/jsnq/core/pipeline';
 import { collectPipelineIntent, tryFastMutation } from '@adsq/jsnq/core/pipeline-fastpath';
 import { cloneJsonData, normalizeDotPath } from '@adsq/jsnq/data-engine';
 import type { JsonLike, PipelineStats } from '@adsq/jsnq/core/types';
-import { ɵsetJsnqApi as setJsnqApi } from './public-api';
-import type { CreateStore } from './create-store';
+import { ɵsetJsnqApi as setJsnqApi, type CreateStore } from '@adsq/angular-signal-store';
 
 type Op = ((p: any) => any) & { __isMutation?: boolean };
 type Mode = 'all' | 'first' | 'count';
