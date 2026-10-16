@@ -3,7 +3,7 @@
  * fail with an actionable message instead of silently doing nothing.
  * Run: bun test/jsnq-optional.test.ts
  */
-import { SignalStore } from '../src/index';
+import { SignalStore } from '../src/public-api';
 import where from '@adsq/jsnq/operators/where';
 import update from '@adsq/jsnq/operators/update';
 

@@ -9,7 +9,7 @@
     "baseUrl": ".",
     "types": [],
     "paths": {
-      "@adsq/angular-signal-store": ["../src/index.ts"],
+      "@adsq/angular-signal-store": ["../src/public-api.ts"],
       "@adsq/angular-signal-store/jsnq": ["../src/jsnq.ts"],
       "@adsq/angular-signal-store/devtools": ["../src/devtools.ts"]
     }

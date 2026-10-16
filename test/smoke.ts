@@ -3,7 +3,7 @@
  * as an external dependency (proves the extraction: no in-tree jsnq folder).
  * Run: bun test/smoke.ts
  */
-import { CreateStore, SignalStore } from '../src/index';
+import { CreateStore, SignalStore } from '../src/public-api';
 import { computed } from '@angular/core';
 import '../src/jsnq'; // optional JSNQ entry point: required for mutate/$query
 import { where, update, moveToMatches } from '@adsq/jsnq';

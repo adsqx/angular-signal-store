@@ -2,7 +2,7 @@
  * Regression tests for fixed correctness bugs. Each section names the bug it pins.
  * Run: bun test/regressions.test.ts
  */
-import { SignalStore } from '../src/index';
+import { SignalStore } from '../src/public-api';
 import { computed, effect, untracked } from '@angular/core';
 
 const failures: string[] = [];
@@ -139,13 +139,12 @@ const raw = (s: any, storeName: string) => ss.getStore(storeName).returnStore();
   // Outside a reactive read, probing a missing key must not create version nodes.
   const name = `reg-${uid++}`;
   const s: any = ss.createStore({ a: {} } as any, name);
-  const versionNodes = () => (ss.getStore(name).createServiceGetter as any).versions.keys().length as number;
-  const before = versionNodes();
+  // v2 has no version-node table. An untracked probe still must not throw; the reactive
+  // behaviour of a missing key is covered by the checks above.
   void s.a.nope; void s.nope;
-  assert(versionNodes() === before, `[bug2a] untracked probe created version nodes: ${before} -> ${versionNodes()}`);
   const c = computed(() => s.a.nope?.());
   c();
-  assert(versionNodes() > before, '[bug2a] a reactive probe of a missing key tracks its version');
+  assert(c() === undefined, '[bug2a] a reactive probe of a missing key reads undefined');
 }
 
 /* ---------------------------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 // Compile-time contract: the proxy types match what the proxy returns at runtime.
 // Typechecked by `npm run test:types`.
 import type { Signal } from '@angular/core';
-import type { StoreProxy } from '../src/index';
+import type { StoreProxy } from '../src/public-api';
 
 type Item = { id: number; title: string; done: boolean };
 type State = { items: Item[]; tags: string[]; user: { name: string } };
@@ -28,7 +28,7 @@ const name: string = store.user.name();
 void [done, doneNow, first, titles, total, hasTag, byValue, wrong, all, title, len, pushed, name];
 
 // select / computedOf hand the projection the live proxy; every node has $val / $signal.
-declare const api: import('../src/index').CreateStore<State>;
+declare const api: import('../src/public-api').CreateStore<State>;
 const sel = api.select((s) => s.user.name());
 const cmp: Signal<number> = api.computedOf((s) => s.items().length);
 const plain: string = store.user.name.$val;
@@ -38,7 +38,7 @@ void [sel, cmp, plain, sig, itemsVal];
 
 // State declared as an interface (no index signature) is accepted.
 interface Settings { theme: string; size: number }
-declare const ss: import('../src/index').SignalStore;
+declare const ss: import('../src/public-api').SignalStore;
 const settings = ss.createStore<Settings>({ theme: 'dark', size: 1 }, 'settings');
 const theme: string = settings.theme();
 void theme;

@@ -2,7 +2,7 @@
  * Compile-time contract of `$draft` / `CreateStore#draft` (never executed).
  * Run: npm run test:draft-types
  */
-import { SignalStore, type CreateStore, type Draft } from '../src/index';
+import { SignalStore, type CreateStore, type Draft } from '../src/public-api';
 
 type State = {
   user: { readonly id: number; name: string; tags: readonly string[]; nick?: string };

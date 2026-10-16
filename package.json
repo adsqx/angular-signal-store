@@ -1,7 +1,7 @@
 {
   "name": "@adsq/angular-signal-store",
-  "version": "0.3.0",
-  "description": "Signal-based state for Angular as a callable nested proxy: store.user.name() reads, store.user.name = 'Ada' writes, and only that path's consumers wake. Optional JSNQ queries and devtools entry points.",
+  "version": "0.4.0",
+  "description": "Signal-tree state for Angular: one signal per read path, callable nested proxy, optional JSNQ and devtools entry points.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/adsqx/angular-signal-store.git"

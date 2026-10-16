@@ -1,7 +1,6 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
-import type { DevToolsEvent } from '../core/signal-store.service';
-import type { AngularStoreDevtools } from '../core/devtools-contract';
+import type { AngularStoreDevtools, DevToolsEvent } from '../signal-store';
 import type { StoreDevToolsAction } from './types';
 
 type ActionType = StoreDevToolsAction['type'];

@@ -17,7 +17,7 @@
     "forceConsistentCasingInFileNames": true,
     "baseUrl": ".",
     "paths": {
-      "@adsq/angular-signal-store": ["src/index.ts"]
+      "@adsq/angular-signal-store": ["src/public-api.ts"]
     }
   },
   "include": ["src/**/*.ts"],

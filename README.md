@@ -3,6 +3,10 @@
 [![npm](https://img.shields.io/npm/v/@adsq/angular-signal-store)](https://www.npmjs.com/package/@adsq/angular-signal-store)
 [![license: MIT](https://img.shields.io/npm/l/@adsq/angular-signal-store)](./LICENSE)
 
+Version 0.4.0 is the signal-tree core (previously developed beside the store as `v2_new`).
+A write copies the path from the root and notifies only the signals of that path. The previous
+engine stays in git history, in the commit before this one.
+
 Signal-based state for Angular, exposed as a **callable nested proxy**. Reading a path is a
 call, writing it is an assignment, and each path is its own Angular signal:
 
@@ -317,9 +321,12 @@ callback's result. A single write needs no batch.
 
 ### Manual wake
 
-`wakeUp(path, mode)` invalidates a path **without** mutating data. Use it when you changed
-the underlying object outside the proxy (for example through `returnStore()`, or a shared
-object with `cloneInitialValue: 'none'`) and consumers must re-read:
+In 0.4.0 there are no wake modes and no version signals. `wakeUp(path)` and `wakeup(path)`
+re-emit an object or array at that path (a shallow copy). A primitive path is unchanged.
+`dependencyMode`, `versionBump` and the proxy-cache limit are accepted and ignored.
+
+`wakeUp(path)` is for a change made outside the proxy. `returnStore()` is a snapshot: editing
+that object is not tracked.
 
 <!-- check: prelude=store -->
 ```ts

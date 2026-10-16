@@ -3,7 +3,7 @@
  * Run: bun test/draft.test.ts
  */
 import { computed, untracked } from '@angular/core';
-import { SignalStore, type CreateStore, type Draft } from '../src/index';
+import { SignalStore, type CreateStore, type Draft } from '../src/public-api';
 
 let failures = 0;
 const ok = (cond: unknown, msg: string) => {
