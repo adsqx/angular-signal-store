@@ -20,12 +20,12 @@ queueMicrotask(() => {
 });
 const dashboard = await pending;
 check('the awaited proxy reads the store', dashboard.tiles(), 12);
-check('an existing store resolves immediately', (await signalStore.waitForStore('dashboard')) === dashboard, true);
+check('an existing store resolves immediately', (await signalStore.waitForStore<Dashboard>('dashboard')) === dashboard, true);
 
 section('registry lookups');
-check('useStore returns the same proxy', signalStore.useStore('dashboard') === (dashboard as unknown), true);
-const typed = signalStore.useStore('dashboard') as unknown as StoreProxy<Dashboard>; // useStore is not generic
-check('cast to a typed proxy', typed.title(), 'Ops');
+check('useStore returns the same proxy', signalStore.useStore<Dashboard>('dashboard') === dashboard, true);
+const typed = signalStore.useStore<Dashboard>('dashboard') satisfies StoreProxy<Dashboard>;
+check('typed proxy lookup', typed.title(), 'Ops');
 check('getStore returns the instance', typeof signalStore.getStore('dashboard')?.batch, 'function');
 check('getStore is undefined for unknown names', signalStore.getStore('nope'), undefined);
 check('useStore throws for unknown names', throws(() => signalStore.useStore('nope')), true);
@@ -49,7 +49,7 @@ draft.title = 'Ops v2';
 draft.tiles = 13;
 check('getObservable emits the current value first, then changes', seen, ['Ops', 'Ops v2']);
 check('select re-emits when any path it read changes', label, ['Ops (12)', 'Ops v2 (12)', 'Ops v2 (13)']);
-check('getComputed is a signal', typed.getComputed('tiles')(), 13);
+check('getComputed is a signal', typed.getComputed('tiles')?.(), 13);
 subscription.unsubscribe();
 labelSub.unsubscribe();
 

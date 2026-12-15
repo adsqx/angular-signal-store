@@ -5,3 +5,5 @@ export { setJsnqApi as ɵsetJsnqApi } from './jsnq-contract';
 export type { Draft } from '@adsq/jsnq/core/types';
 export type { Signal } from '@angular/core';
 export { SignalStore as default } from './signal-store';
+
+export type { StoreProxy, ProxyCallable } from './proxy-types';

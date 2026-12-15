@@ -5,6 +5,7 @@ import { normalizeDotPath } from '@adsq/jsnq/data-engine';
 import { CreateStore } from './create-store';
 import { createNode } from './proxy';
 import { segmentsOf } from './core';
+import type { StoreProxy } from './proxy-types';
 
 export interface DevToolsEvent { type: string; payload?: Record<string, unknown>; storeName?: string }
 export interface AngularStoreDevtools {
@@ -56,13 +57,15 @@ export class SignalStore {
     this.devService?.emitRead({ ...data, storeName });
   }
 
-  createStore<T extends object>(val: T, name: string, options?: CreateStoreOptions): any {
+  createStore<T extends object>(val: T, name: string, options?: CreateStoreOptions): StoreProxy<T> {
     if (!name || typeof name !== 'string') throw new Error(`Store name must be a non-empty string. Received: ${String(name)}`);
     if (this.instances[name] || this.proxies[name]) {
       throw new Error(`Store '${name}' already exists. Use useStore('${name}') instead of creating it again.`);
     }
+    // CreateStore registers itself. Never reserve a name if cloning failed.
+    const initial = options?.cloneInitialValue === 'none' ? val : structuredClone(val);
     const instance = new CreateStore<T>(this, name);
-    instance.core.root.set((options?.cloneInitialValue === 'none' ? val : structuredClone(val)) as Record<string, unknown>);
+    instance.core.root.set(initial as Record<string, unknown>);
     instance.host.strictInvalidPath = !!options?.strict?.invalidPath;
     instance.host.strictDeleteUndefined = !!options?.strict?.deleteUndefined;
     const proxy = instance.proxy;
@@ -73,18 +76,22 @@ export class SignalStore {
     return proxy;
   }
 
-  waitForStore(name: string, options: WaitForStoreOptions = {}): Promise<any> {
-    if (this.proxies[name]) return Promise.resolve(this.proxies[name]);
+  waitForStore<T extends object = Record<string, unknown>>(name: string, options: WaitForStoreOptions = {}): Promise<StoreProxy<T>> {
+    if (this.proxies[name]) return Promise.resolve(this.proxies[name] as StoreProxy<T>);
     const aborted = () => Object.assign(new Error(`waitForStore('${name}') aborted.`), { name: 'AbortError' });
     if (options.signal?.aborted) return Promise.reject(aborted());
     return new Promise((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const list = this.waiters.get(name) ?? [];
-      const settle = (proxy: unknown) => { clearTimeout(timer); options.signal?.removeEventListener('abort', onAbort); resolve(proxy); };
+      const cleanup = () => {
+        clearTimeout(timer);
+        options.signal?.removeEventListener('abort', onAbort);
+      };
+      const settle = (proxy: unknown) => { cleanup(); resolve(proxy as StoreProxy<T>); };
       const fail = (error: Error) => {
         const rest = (this.waiters.get(name) ?? []).filter((w) => w !== settle);
         if (rest.length) this.waiters.set(name, rest); else this.waiters.delete(name);
-        clearTimeout(timer);
+        cleanup();
         reject(error);
       };
       const onAbort = () => fail(aborted());
@@ -112,10 +119,10 @@ export class SignalStore {
 
   removeStore(name: string): void { this.destroyStore(name); }
 
-  useStore(name: string): any {
+  useStore<T extends object = Record<string, unknown>>(name: string): StoreProxy<T> {
     const proxy = this.proxies[name];
     if (!proxy) throw new Error(`Store '${name}' not found. Make sure to create it first with createStore().`);
-    return proxy;
+    return proxy as StoreProxy<T>;
   }
 
   createCallableProxy(nestedPath: string, storeInstance: unknown): unknown {

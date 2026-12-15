@@ -3,7 +3,7 @@ import { computed, type Signal } from '@angular/core';
 import { getActiveConsumer } from '@angular/core/primitives/signals';
 import type { Observable, OperatorFunction } from 'rxjs';
 import { isValidDotPath, normalizeDotPath } from '@adsq/jsnq/data-engine';
-import { MUTATIONS, QUERIES, arrayOp, runQuery } from './arrays';
+import { MUTATIONS, QUERIES, runQuery } from './arrays';
 import type { StoreCore } from './core';
 
 /** What a proxy tree needs from its store instance. */
@@ -23,6 +23,8 @@ export interface ProxyHost {
 
 export const API_KEYS = new Set(['mutate', '$mutate', 'query', 'pipeline', '$query', '$queryOne', '$liveQuery', '$liveQueryOne']);
 const CHILD_CAP = 200;
+const QUERY_CAP = 16;
+type CachedQuery = { args: unknown[]; value: Signal<unknown> };
 
 const stringify = (v: unknown): string => {
   try { return typeof v === 'object' ? JSON.stringify(v) : String(v); } catch { return String(v); }
@@ -38,7 +40,7 @@ class Node implements ProxyHandler<object> {
   private childCount = 0;
   private sig?: Signal<unknown>;
   private methods?: Record<string, unknown>;
-  private queries?: Record<string, Signal<unknown>>;
+  private queries?: Record<string, CachedQuery[]>;
 
   constructor(readonly host: ProxyHost, readonly path: string, readonly isRoot: boolean) {}
 
@@ -103,12 +105,21 @@ class Node implements ProxyHandler<object> {
 
   /** `list.filter(fn)`: a memoized computed per (method, arguments). */
   private query(method: string, args: unknown[]): Signal<unknown> {
-    const key = method + '|' + args.map((a) => (typeof a === 'function' ? a.toString() : stringify(a))).join('|');
-    const queries = (this.queries ??= Object.create(null) as Record<string, Signal<unknown>>);
-    return (queries[key] ??= computed(() => {
+    const queries = (this.queries ??= Object.create(null) as Record<string, CachedQuery[]>);
+    const entries = (queries[method] ??= []);
+    // Closure source and serialized objects collapse distinct selectors. Compare
+    // arguments by identity and bound the number of captured values we retain.
+    const hit = entries.find((entry) => entry.args.length === args.length &&
+      entry.args.every((arg, i) => Object.is(arg, args[i])));
+    if (hit) return hit.value;
+    const value = computed(() => {
       const result = runQuery(this.value(), method, args[0], args.slice(1));
-      return method === 'find' && result && typeof result === 'object' ? { ...(result as object) } : result;
-    }));
+      if (method !== 'find' || !result || typeof result !== 'object') return result;
+      return Array.isArray(result) ? result.slice() : { ...result };
+    });
+    if (entries.length >= QUERY_CAP) entries.pop();
+    entries.unshift({ args, value });
+    return value;
   }
 
   private rx(key: 'pipe' | 'subscribe'): unknown {
