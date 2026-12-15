@@ -5,16 +5,18 @@ import type {CreateStore} from './create-store';
 
 type Key = string | number;
 type ArrayPathHead<T, C extends string> = T extends readonly (infer E)[]
-  ? C extends `${number}` ? E : unknown
+  ? C extends `${number}` ? C extends keyof T ? T[C] : E : unknown
   : C extends keyof T ? T[C] : unknown;
 type Normalize<P extends string> =
   P extends `${infer A}[${infer I}]${infer Tail}` ? Normalize<`${A}.${I}${Tail}`> : P;
 type LookupPath<T,P extends string> =
-  P extends `${infer Head}.${infer Tail}` ? LookupPath<ArrayPathHead<NonNullable<T>,Head>,Tail>
-  : ArrayPathHead<NonNullable<T>,P>;
+  T extends null | undefined ? undefined
+  : P extends `${infer Head}.${infer Tail}` ? LookupPath<ArrayPathHead<T,Head>,Tail>
+  : ArrayPathHead<T,P>;
 export type StorePathValue<T, P extends string> = string extends P ? unknown : LookupPath<T,Normalize<P>>;
-export type ArrayItem<T,P extends string> = StorePathValue<T,P> extends readonly (infer U)[] ? U : unknown;
+export type ArrayItem<T,P extends string> = NonNullable<StorePathValue<T,P>> extends readonly (infer U)[] ? U : unknown;
 export type Predicate<T> = (item:T,index:number,array:T[])=>unknown;
+type Guard<T,S extends T> = (item:T,index:number,array:T[])=>item is S;
 type By<T> = Predicate<T> | T;
 export interface ArrayChain<T> {
   push(value:T):ArrayChain<T>;
@@ -28,8 +30,10 @@ export interface ArrayChain<T> {
   updateByFind(predicate:By<T>,value:T):ArrayChain<T>;
   delete(predicate:By<T>):ArrayChain<T>;
   deleteByIndex(index:number):ArrayChain<T>;
+  find<S extends T>(predicate:Guard<T,S>):S|undefined;
   find(predicate:By<T>):T|undefined;
   findIndex(predicate:By<T>):number;
+  filter<S extends T>(predicate:Guard<T,S>):S[];
   filter(predicate:By<T>):T[];
   map<U>(project:(item:T,index:number,array:T[])=>U):U[];
   reduce<U>(project:(acc:U,item:T,index:number,array:T[])=>U,initial:U):U;
@@ -50,10 +54,12 @@ type ArraySignal<T> = {
   splice(start:number,deleteCount?:number,...items:T[]):T[];
   sort(compare?:(a:T,b:T)=>number):T[];
   reverse():T[];
+  find<S extends T>(predicate:Guard<T,S>):Signal<S|undefined>;
   find(predicate:Predicate<T>):Signal<T|undefined>;
   find(value:T):Signal<T|undefined>;
   findIndex(predicate:Predicate<T>):Signal<number>;
   findIndex(value:T):Signal<number>;
+  filter<S extends T>(predicate:Guard<T,S>):Signal<S[]>;
   filter(predicate:Predicate<T>):Signal<T[]>;
   filter(value:T):Signal<T[]>;
   map<U>(project:(item:T,index:number,array:T[])=>U):Signal<U[]>;
@@ -66,7 +72,9 @@ type ArraySignal<T> = {
   includes(value:T):Signal<boolean>;
   indexOf(value:T):Signal<number>;
 };
-type NodeFields<T> = T extends readonly (infer E)[] ? ArraySignal<E>
+type NodeFields<T> = T extends readonly (infer E)[] ? ArraySignal<E> & {
+    readonly [K in keyof T & `${number}`]: ProxyCallable<T[K]>
+  }
   : T extends object ? { readonly [K in keyof T & Key]:ProxyCallable<T[K]> } : {};
 export type ProxyCallable<T> = (()=>T) & NodeFields<NonNullable<T>> & {
   readonly $signal:Signal<T>;

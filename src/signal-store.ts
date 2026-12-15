@@ -62,8 +62,10 @@ export class SignalStore {
     if (this.instances[name] || this.proxies[name]) {
       throw new Error(`Store '${name}' already exists. Use useStore('${name}') instead of creating it again.`);
     }
+    // CreateStore registers itself. Never reserve a name if cloning failed.
+    const initial = options?.cloneInitialValue === 'none' ? val : structuredClone(val);
     const instance = new CreateStore<T>(this, name);
-    instance.core.root.set((options?.cloneInitialValue === 'none' ? val : structuredClone(val)) as Record<string, unknown>);
+    instance.core.root.set(initial as Record<string, unknown>);
     instance.host.strictInvalidPath = !!options?.strict?.invalidPath;
     instance.host.strictDeleteUndefined = !!options?.strict?.deleteUndefined;
     const proxy = instance.proxy;
@@ -81,11 +83,15 @@ export class SignalStore {
     return new Promise((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const list = this.waiters.get(name) ?? [];
-      const settle = (proxy: unknown) => { clearTimeout(timer); options.signal?.removeEventListener('abort', onAbort); resolve(proxy as StoreProxy<T>); };
+      const cleanup = () => {
+        clearTimeout(timer);
+        options.signal?.removeEventListener('abort', onAbort);
+      };
+      const settle = (proxy: unknown) => { cleanup(); resolve(proxy as StoreProxy<T>); };
       const fail = (error: Error) => {
         const rest = (this.waiters.get(name) ?? []).filter((w) => w !== settle);
         if (rest.length) this.waiters.set(name, rest); else this.waiters.delete(name);
-        clearTimeout(timer);
+        cleanup();
         reject(error);
       };
       const onAbort = () => fail(aborted());

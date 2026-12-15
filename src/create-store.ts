@@ -144,8 +144,9 @@ export class CreateStore<T extends object = Data> {
           subscriber.next(value);
         }
       };
+      // A subscriber may synchronously write or unsubscribe on the first value.
+      subscriber.add(this.core.onCommit(emit));
       emit();
-      return this.core.onCommit(emit);
     });
   }
 
@@ -189,10 +190,10 @@ export class CreateStore<T extends object = Data> {
   }
 
   setArrayMethod(path: string, a: unknown, method?: string, ...args: unknown[]): unknown {
-    const name = a === 'pop' || a === 'shift' ? a : method;
+    const name = method ?? (a === 'pop' || a === 'shift' ? a : undefined);
     if (!name) throw new Error('Missing array mutation method');
     this.arrayAt(path);
-    return this.arrayMutation(normalizeDotPath(path), name as string, a === 'pop' || a === 'shift' ? [] : nativeArgs(name, a, args));
+    return this.arrayMutation(normalizeDotPath(path), name, nativeArgs(name, a, args));
   }
 
   setArrayMethodRef(path: string, _arrayRef: unknown[], val: unknown, method: string, ...args: unknown[]): unknown {
@@ -217,7 +218,7 @@ export class CreateStore<T extends object = Data> {
 
   updateArrayItem(path: string, index: number, newValue: unknown): void {
     const array = this.arrayAt(path);
-    if (index < 0 || index >= array.length) throw new Error(`Index ${index} out of bounds for array at ${path}`);
+    if (!Number.isInteger(index) || index < 0 || index >= array.length) throw new Error(`Index ${index} out of bounds for array at ${path}`);
     this.core.write([...segmentsOf(normalizeDotPath(path)), String(index)], newValue);
   }
 
@@ -240,7 +241,7 @@ export class CreateStore<T extends object = Data> {
 
   deleteByIndex(path: string, index: number) {
     const oldValue = this.arrayAt(path);
-    const inRange = index >= 0 && index < oldValue.length;
+    const inRange = Number.isInteger(index) && index >= 0 && index < oldValue.length;
     const removed = inRange ? oldValue[index] : undefined;
     if (inRange) this.arrayMutation(normalizeDotPath(path), 'splice', [index, 1]);
     const items = inRange && removed !== undefined ? [removed] : [];

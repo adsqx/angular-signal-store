@@ -46,3 +46,18 @@ void theme;
 const observable: import('rxjs').Observable<string> = api.getObservable('items[0].title');
 const named: Promise<StoreProxy<State>> = ss.waitForStore<State>('named');
 void [observable, named];
+
+type Payment = {type:'card'; last4:string} | {type:'wire'; iban:string};
+type Card = Extract<Payment,{type:'card'}>;
+declare const ledger: StoreProxy<{items:Payment[]; slot:readonly [string,number]; profile?:{id:number}}>;
+const isCard = (p:Payment):p is Card => p.type === 'card';
+const cards: Signal<Card[]> = ledger.items.filter(isCard);
+const maybeCard: Signal<Card|undefined> = ledger.items.find(isCard);
+const fluentCards: Card[] = ledger.array('items').filter(isCard);
+const slotLabel: string = ledger.slot[0]();
+const slotValue: import('rxjs').Observable<number> = ledger.getObservable('slot[1]');
+const possible: import('rxjs').Observable<number|undefined> = ledger.getObservable('profile.id');
+// @ts-expect-error a tuple label is not a number
+const badSlot: number = ledger.slot[0]();
+// @ts-expect-error optional ancestors can be absent
+const required: import('rxjs').Observable<number> = ledger.getObservable('profile.id');

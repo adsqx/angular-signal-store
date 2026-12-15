@@ -3,7 +3,7 @@ import { computed, type Signal } from '@angular/core';
 import { getActiveConsumer } from '@angular/core/primitives/signals';
 import type { Observable, OperatorFunction } from 'rxjs';
 import { isValidDotPath, normalizeDotPath } from '@adsq/jsnq/data-engine';
-import { MUTATIONS, QUERIES, arrayOp, runQuery } from './arrays';
+import { MUTATIONS, QUERIES, runQuery } from './arrays';
 import type { StoreCore } from './core';
 
 /** What a proxy tree needs from its store instance. */
@@ -114,7 +114,8 @@ class Node implements ProxyHandler<object> {
     if (hit) return hit.value;
     const value = computed(() => {
       const result = runQuery(this.value(), method, args[0], args.slice(1));
-      return method === 'find' && result && typeof result === 'object' ? { ...(result as object) } : result;
+      if (method !== 'find' || !result || typeof result !== 'object') return result;
+      return Array.isArray(result) ? result.slice() : { ...result };
     });
     if (entries.length >= QUERY_CAP) entries.pop();
     entries.unshift({ args, value });
