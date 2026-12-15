@@ -1,6 +1,6 @@
 {
   "name": "@adsq/angular-signal-store",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Signal-tree state for Angular: one signal per read path, callable nested proxy, optional JSNQ and devtools entry points.",
   "repository": {
     "type": "git",
