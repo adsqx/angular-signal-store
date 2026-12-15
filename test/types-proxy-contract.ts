@@ -42,3 +42,7 @@ declare const ss: import('../src/public-api').SignalStore;
 const settings = ss.createStore<Settings>({ theme: 'dark', size: 1 }, 'settings');
 const theme: string = settings.theme();
 void theme;
+
+const observable: import('rxjs').Observable<string> = api.getObservable('items[0].title');
+const named: Promise<StoreProxy<State>> = ss.waitForStore<State>('named');
+void [observable, named];

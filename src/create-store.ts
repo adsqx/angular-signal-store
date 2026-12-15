@@ -8,6 +8,8 @@ import { createRoot, type ProxyHost } from './proxy';
 import { draftView } from './draft';
 import { jsnqApi, requireJsnq } from './jsnq-contract';
 import type { SignalStore } from './signal-store';
+import type { Draft } from '@adsq/jsnq/core/types';
+import type { ArrayChain, ArrayItem, Predicate, StorePathValue, StoreProxy } from './proxy-types';
 
 type Data = Record<string, unknown>;
 const shallow = (v: unknown): unknown => (Array.isArray(v) ? v.slice() : isObj(v) ? { ...v } : v);
@@ -56,8 +58,8 @@ export class CreateStore<T extends object = Data> {
   get store(): T { return this.core.data as T; }
   returnStore(): T { return this.store; }
   /** The callable store proxy (also what `select` / `computedOf` projections receive). */
-  get proxy(): unknown { return (this.proxyRef ??= createRoot(this.host)); }
-  get draft(): unknown { return draftView(this.host, '', this.drafts); }
+  get proxy(): StoreProxy<T> { return (this.proxyRef ??= createRoot(this.host)) as StoreProxy<T>; }
+  get draft(): Draft<T> { return draftView(this.host, '', this.drafts) as Draft<T>; }
   get createServiceGetter(): undefined { return undefined; }
   get getCreateService(): undefined { return undefined; }
   get computedStore(): Record<string, Signal<unknown>> { return Object.fromEntries(this.computeds); }
@@ -99,6 +101,7 @@ export class CreateStore<T extends object = Data> {
   readStore(path: string): unknown { return path && typeof path === 'string' ? this.core.read(path) : undefined; }
   getSignalValue(path: string): unknown { return isValidDotPath(path) ? this.core.read(path) : undefined; }
 
+  getComputed<P extends string>(path: P): Signal<StorePathValue<T,P>> | undefined;
   getComputed(path: string): Signal<unknown> | undefined {
     const normalized = this.valid(path, 'computed signal');
     if (this.core.read(normalized) === undefined) return undefined;
@@ -119,11 +122,12 @@ export class CreateStore<T extends object = Data> {
     for (const key of [...this.computeds.keys()]) if (key === path || key.startsWith(`${path}.`)) this.computeds.delete(key);
   }
   getBehaviorSubject(path: string): BehaviorSubject<unknown> { return this.core.subject(this.valid(path, 'BehaviorSubject')); }
+  getObservable<P extends string>(path: P): Observable<StorePathValue<T,P>>;
   getObservable(path: string): Observable<unknown> { return this.core.subject(this.valid(path, 'Observable')); }
 
-  select<TOut>(project: (s: never) => TOut): Observable<TOut> {
+  select<TOut>(project: (s: StoreProxy<T>) => TOut): Observable<TOut> {
     return new Observable<TOut>((subscriber) => {
-      const projected = computed(() => project(this.proxy as never));
+      const projected = computed(() => project(this.proxy));
       let has = false;
       let last!: TOut;
       const emit = () => {
@@ -145,7 +149,7 @@ export class CreateStore<T extends object = Data> {
     });
   }
 
-  computedOf<TOut>(project: (s: never) => TOut): Signal<TOut> { return computed(() => project(this.proxy as never)); }
+  computedOf<TOut>(project: (s: StoreProxy<T>) => TOut): Signal<TOut> { return computed(() => project(this.proxy)); }
 
   // Wake: consumers depend on references, so a forced wake replaces the value with a shallow copy.
   wakeup(path: string, _mode?: string): void { this.core.update(segmentsOf(this.valid(path, 'wakeup')), shallow); }
@@ -199,6 +203,7 @@ export class CreateStore<T extends object = Data> {
     return runQuery(this.core.read(this.valid(path, 'array operation')), method, val, extra);
   }
 
+  findInArray<P extends string>(path: P, p: Predicate<ArrayItem<T,P>> | ArrayItem<T,P>): ArrayItem<T,P> | undefined;
   findInArray(path: string, p: unknown) { return this.queryArray(path, p, 'find'); }
   findIndexInArray(path: string, p: unknown) { return this.queryArray(path, p, 'findIndex'); }
   filterArray(path: string, p: unknown) { return this.queryArray(path, p, 'filter'); }
@@ -216,11 +221,13 @@ export class CreateStore<T extends object = Data> {
     this.core.write([...segmentsOf(normalizeDotPath(path)), String(index)], newValue);
   }
 
+  updateArrayItemByFind<P extends string>(path: P, predicate: Predicate<ArrayItem<T,P>> | ArrayItem<T,P>, newValue: unknown): void;
   updateArrayItemByFind(path: string, predicate: unknown, newValue: unknown): void {
     const index = this.arrayAt(path).findIndex(asPredicate(predicate));
     if (index !== -1) this.updateArrayItem(path, index, newValue);
   }
 
+  deleteFromArray<P extends string>(path: P, predicate: Predicate<ArrayItem<T,P>> | ArrayItem<T,P>): unknown;
   deleteFromArray(path: string, predicate: unknown) {
     const oldValue = this.arrayAt(path);
     const test = asPredicate(predicate);
@@ -244,7 +251,8 @@ export class CreateStore<T extends object = Data> {
   }
 
   /** Fluent, chainable array API for one path. */
-  array(path: string) {
+  array<P extends string>(path: P): ArrayChain<ArrayItem<T,P>>;
+  array(path: string): unknown {
     const s = this;
     const chain = {
       push: (v: unknown) => (s.setArrayMethod(path, v, 'push'), chain),
