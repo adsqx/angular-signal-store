@@ -1,4 +1,5 @@
 /** Array mutations and queries over the immutable core: a mutation edits an owned copy of the array. */
+import { jsonSpliceStart } from '@adsq/jsnq/data-engine';
 import type { Range, StoreCore } from './core';
 import { segmentsOf } from './core';
 
@@ -19,17 +20,23 @@ export function arrayOp(core: StoreCore, path: string, method: string, args: unk
     const copy = core.own(current as unknown[]);
     const before = copy.length;
     result = (copy as unknown as Record<string, (...a: unknown[]) => unknown>)[method](...args);
-    range.from = method === 'push' || method === 'pop' ? Math.min(before, copy.length) : method === 'splice' ? spliceStart(args[0], before) : 0;
     range.until = Math.max(before, copy.length);
+    if (method === 'push' || method === 'pop') {
+      range.from = Math.min(before, copy.length);
+    } else if (method === 'splice') {
+      const start = args[0];
+      // Native splice already coerced its input. Avoid invoking user conversions a second time.
+      if (start == null || typeof start === 'number' || typeof start === 'string' || typeof start === 'boolean') {
+        range.from = jsonSpliceStart(start, before);
+        // Equal-length replacements do not shift any later indices.
+        if (before === copy.length && Array.isArray(result)) range.until = range.from + result.length;
+      }
+    }
     return copy;
   }, range);
+  // reverse/sort return the edited receiver; removed items can also share nested state.
+  if (result !== null && typeof result === 'object') core.seal();
   return result;
-}
-
-/** Array.prototype.splice's start index normalization. */
-function spliceStart(start: unknown, length: number): number {
-  const n = Math.trunc(Number(start)) || 0;
-  return n < 0 ? Math.max(length + n, 0) : Math.min(n, length);
 }
 
 const QUERY_RUN: Record<string, (arr: unknown[], input: unknown, extra: unknown[]) => unknown> = {

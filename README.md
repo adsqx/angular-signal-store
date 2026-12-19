@@ -850,3 +850,12 @@ npm pack --dry-run         # inspect the tarball
 ## License
 
 MIT
+
+
+### Snapshot and array update details
+
+Reads that expose JSON branches keep those branches stable across subsequent store writes, even
+when a raw read occurs between two writes in the same batch. Untouched branches are shared.
+A splice refreshes only observed rows in its changed range; a same-length replacement does not
+recompute following rows. The core ownership rules are shared with the Solid adapter's opt-in
+copy-on-write mode, while Angular retains its own signal tree and observable notifications.

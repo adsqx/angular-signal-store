@@ -64,3 +64,36 @@ test('nested draft references do not retain the source proxy',()=>{
  expect(b.rows()[0].row.n).toBe(2);
  expect(structuredClone(b.rows())).toEqual([{row:{n:2}}]);
 });
+
+test('raw snapshots kept between writes inside one batch are not edited later', () => {
+ const s = new SignalStore().createStore({ row: { n: 0 }, untouched: { v: 4 } }, 'snapshot-in-batch');
+ const stable = s.untouched();
+ let held: ReturnType<typeof s.row> | undefined;
+ let root: unknown;
+ const seen: number[] = [];
+ const subscription = s.select(value => value.row.n()).subscribe(n => seen.push(n));
+ s.batch(() => {
+  s.$draft.row.n = 1;
+  held = s.readStore('row') as ReturnType<typeof s.row>;
+  root = s.readStore('untouched');
+  s.$draft.row.n = 2;
+ });
+ expect(held?.n).toBe(1);
+ expect(root).toBe(stable);
+ expect(s.row.n()).toBe(2);
+ expect(s.untouched()).toBe(stable);
+ expect(seen).toEqual([0, 2]);
+ subscription.unsubscribe();
+});
+
+test('wide splices wake only observed paths with new values, including length', () => {
+ const s = new SignalStore().createStore({ rows: Array.from({ length: 10_000 }, (_, i) => ({ n: i })) }, 'sparse-array');
+ const seen = [0, 0, 0];
+ const first = s.computedOf(value => { seen[0]!++; return value.rows[0].n(); });
+ const at = s.computedOf(value => { seen[1]!++; return value.rows[9_999].n(); });
+ const size = s.computedOf(value => { seen[2]!++; return value.rows.length; });
+ expect([first(), at(), size()]).toEqual([0, 9_999, 10_000]);
+ s.rows.splice(10, 9890);
+ expect([first(), at(), size()]).toEqual([0, undefined, 110]);
+ expect(seen).toEqual([1, 2, 2]);
+});

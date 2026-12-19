@@ -11,27 +11,22 @@
  */
 import { computed, signal, untracked, type Signal, type WritableSignal } from '@angular/core';
 import { BehaviorSubject } from 'rxjs';
-import { normalizeDotPath, splitDotPath } from '@adsq/jsnq/data-engine';
+import {
+  isForbiddenSegment, isNumericSegment as isIndex, JsonWriteOwnership, mergeJsonArrayRanges, normalizeDotPath,
+  splitDotPath, type JsonArrayRange as Range,
+} from '@adsq/jsnq/data-engine';
+export type { JsonArrayRange as Range } from '@adsq/jsnq/data-engine';
 
 export type Data = Record<string, unknown>;
-const FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor']);
 
 export const isObj = (v: unknown): v is Data => v !== null && typeof v === 'object';
-export function isIndex(s: string | undefined): boolean {
-  if (!s) return false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 48 || c > 57) return false;
-  }
-  return true;
-}
 export const segmentsOf = (path: string): readonly string[] => splitDotPath(normalizeDotPath(path));
 
 /** JSON read: only objects and arrays are traversed (a string's characters are not children). */
 export function getIn(root: unknown, segs: readonly string[]): unknown {
   let current = root;
   for (let i = 0; i < segs.length; i++) {
-    if (current === null || typeof current !== 'object' || FORBIDDEN.has(segs[i]!)) return undefined;
+    if (current === null || typeof current !== 'object' || isForbiddenSegment(segs[i]!)) return undefined;
     current = (current as Data)[segs[i]!];
   }
   return current;
@@ -46,6 +41,8 @@ interface Node {
   readonly read: Signal<unknown>;
   /** Existing child nodes. */
   readonly children: Set<Node>;
+  /** A canonical array index, or null for a named child. */
+  readonly index: number | null;
   /** The non-index ones among them (`length`, named keys), refreshed also by a ranged array write. */
   readonly named: Set<Node>;
   /** The commit that last queued this node for a refresh. */
@@ -57,20 +54,12 @@ interface Node {
   next: unknown;
 }
 
-/** Array elements of a written path that can have changed: indexes `from` up to (not including) `until`. */
-export interface Range { from: number; until: number }
-
-const merge = (a: Range | null, b: Range | null): Range | null =>
-  a && b ? { from: Math.min(a.from, b.from), until: Math.max(a.until, b.until) } : null;
-
 export class StoreCore {
   /** The whole data, for root-level consumers; nodes are refreshed from it on every commit. */
   readonly root: WritableSignal<Data>;
   private pending: Data | null = null;
   private depth = 0;
-  private readonly owner = new WeakMap<object, number>();
-  private gen = 0;
-  private sealed = true;
+  private readonly ownership = new JsonWriteOwnership();
   private readonly nodes = new Map<string, Node>();
   private readonly topLevel = new Set<Node>();
   /** Commit counter: `Node.mark` / `Node.seen` compare against it. */
@@ -94,13 +83,13 @@ export class StoreCore {
 
   /** Root read for root-level consumers: marks the data as observed. */
   readonly readRoot = (): Data => {
-    this.sealed = true;
+    this.ownership.observe();
     return this.root();
   };
 
   /** Current data, uncommitted transaction writes included (untracked); the caller may keep references. */
   get data(): Data {
-    this.sealed = true;
+    this.ownership.observe();
     return this.raw;
   }
 
@@ -119,7 +108,7 @@ export class StoreCore {
 
   /** Marks the data as observed (the next write copies). */
   seal(): void {
-    this.sealed = true;
+    this.ownership.observe();
   }
 
   /** The signal of a normalized path (its ancestors get nodes too, so the tree has no gaps). */
@@ -133,18 +122,21 @@ export class StoreCore {
     const dot = path.lastIndexOf('.');
     const parent = dot < 0 ? null : this.ensure(path.slice(0, dot));
     const segs = segmentsOf(path);
+    const key = segs[segs.length - 1]!;
+    const index = isIndex(key) ? Number(key) : null;
     const value = signal<unknown>(getIn(this.raw, segs));
     n = {
       path,
       segs,
       parent,
+      index: index !== null && String(index) === key && index < 0xffffffff ? index : null,
       mark: 0,
       tree: 0,
       seen: 0,
       next: undefined,
       value,
       read: computed(() => {
-        this.sealed = true;
+        this.ownership.observe();
         return value();
       }),
       children: new Set(),
@@ -154,17 +146,14 @@ export class StoreCore {
     if (!parent) this.topLevel.add(n);
     else {
       parent.children.add(n);
-      if (!isIndex(path.slice(dot + 1))) parent.named.add(n);
+      if (n.index === null) parent.named.add(n);
     }
     return n;
   }
 
   /** Runs `fn` as one transaction: signals change once, when the outermost one ends. */
   batch<R>(fn: () => R): R {
-    if (this.depth++ === 0 && this.sealed) {
-      this.gen++;
-      this.sealed = false;
-    }
+    this.depth++;
     try {
       return fn();
     } finally {
@@ -194,7 +183,9 @@ export class StoreCore {
   update(segs: readonly string[], next: (current: unknown) => unknown, range: Range | null = null, path = segs.join('.')): void {
     if (segs.length === 0) return;
     this.batch(() => {
-      this.pending = this.setIn(this.raw, segs, 0, next) as Data;
+      this.pending = this.ownership.update(this.raw, segs, next, depth => {
+        this.touch(segs.slice(0, depth).join('.'), null);
+      });
       this.touch(path, range);
     });
   }
@@ -207,7 +198,7 @@ export class StoreCore {
     const previous = parent[key];
     const length = Array.isArray(parent) ? parent.length : 0; // before the splice: `parent` may be edited in place
     this.batch(() => {
-      this.pending = this.removeIn(this.raw, segs, 0) as Data;
+      this.pending = this.ownership.remove(this.raw, segs);
       // Removing an array element shifts the ones after it.
       if (Array.isArray(parent) && isIndex(key)) this.touch(segs.slice(0, -1).join('.'), { from: Number(key), until: length });
       else this.touch(segs.join('.'), null);
@@ -216,61 +207,16 @@ export class StoreCore {
   }
 
   /** An owned (editable in this generation) copy of `o`. */
-  own<T extends object>(o: T): T {
-    if (this.owner.get(o) === this.gen) return o;
-    const copy = (Array.isArray(o) ? o.slice() : { ...o }) as T;
-    this.owner.set(copy, this.gen);
-    return copy;
-  }
-
-  private fresh(array: boolean): Data {
-    const created = (array ? [] : {}) as Data;
-    this.owner.set(created, this.gen);
-    return created;
-  }
+  own<T extends object>(value: T): T { return this.ownership.own(value); }
 
   private touch(path: string, range: Range | null): void {
     if (this.firstPath === null || this.firstPath === path) {
-      this.firstRange = this.firstPath === null ? range : merge(this.firstRange, range);
+      this.firstRange = this.firstPath === null ? range : mergeJsonArrayRanges(this.firstRange, range);
       this.firstPath = path;
       return;
     }
     const more = (this.moreTouched ??= new Map());
-    more.set(path, more.has(path) ? merge(more.get(path)!, range) : range);
-  }
-
-  private setIn(node: unknown, segs: readonly string[], i: number, next: (current: unknown) => unknown): unknown {
-    const key = segs[i]!;
-    if (FORBIDDEN.has(key)) throw new Error(`Unsafe path segment '${key}'`);
-    const container = isObj(node) ? this.own(node) : this.fresh(isIndex(key));
-    let value: unknown;
-    if (i === segs.length - 1) {
-      value = next(container[key]);
-    } else {
-      // The engine's container rule: an index segment needs an array, anything else an object.
-      const child = container[key];
-      const nextIsIndex = isIndex(segs[i + 1]);
-      const fits = isObj(child) && (!nextIsIndex || Array.isArray(child));
-      // A replaced value changes everything below it, not only the written path.
-      if (!fits) this.touch(segs.slice(0, i + 1).join('.'), null);
-      value = this.setIn(fits ? child : this.fresh(nextIsIndex), segs, i + 1, next);
-    }
-    if (Array.isArray(container) && isIndex(key)) (container as unknown[])[Number(key)] = value;
-    else container[key] = value;
-    return container;
-  }
-
-  private removeIn(node: unknown, segs: readonly string[], i: number): unknown {
-    const container = this.own(node as Data);
-    const key = segs[i]!;
-    if (i < segs.length - 1) {
-      container[key] = this.removeIn(container[key], segs, i + 1);
-    } else if (Array.isArray(container) && isIndex(key)) {
-      if (Number(key) < container.length) container.splice(Number(key), 1);
-    } else {
-      delete container[key];
-    }
-    return container;
+    more.set(path, more.has(path) ? mergeJsonArrayRanges(more.get(path)!, range) : range);
   }
 
   private commit(): void {
@@ -320,7 +266,7 @@ export class StoreCore {
     const holder = n.parent ? this.valueOf(n.parent) : this.committed;
     const key = n.segs[n.segs.length - 1]!;
     n.seen = this.mark;
-    return (n.next = isObj(holder) && !FORBIDDEN.has(key) ? holder[key] : undefined);
+    return (n.next = isObj(holder) && !isForbiddenSegment(key) ? holder[key] : undefined);
   }
 
   private visit(path: string, range: Range | null): void {
@@ -336,9 +282,18 @@ export class StoreCore {
     else if (self && range === null) for (const c of self.children) this.queueTree(c);
     else if (self) {
       for (const c of self.named) this.queueTree(c);
-      for (let i = range!.from; i < range!.until; i++) {
-        const c = this.nodes.get(`${path}.${i}`);
-        if (c) this.queueTree(c);
+      const { from, until } = range!;
+      if (until - from < self.children.size) {
+        for (let i = from; i < until; i++) {
+          const child = this.nodes.get(`${path}.${i}`);
+          if (child) this.queueTree(child);
+        }
+      } else {
+        // A wide splice in a huge array only pays for the children observed by consumers.
+        for (const child of self.children) {
+          const index = child.index;
+          if (index !== null && index >= from && index < until) this.queueTree(child);
+        }
       }
     }
   }
