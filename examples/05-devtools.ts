@@ -12,8 +12,8 @@ import { DevService, provideSignalStoreDevtools } from '@adsq/angular-signal-sto
 import { check, section } from './_check';
 
 section('the provider');
-const provider = provideSignalStoreDevtools() as { provide: unknown; useClass: unknown };
-check('binds the token to DevService', [provider.provide === SIGNAL_STORE_DEVTOOLS, provider.useClass === DevService], [true, true]);
+const provider = provideSignalStoreDevtools() as { provide: unknown; useExisting: unknown };
+check('binds the token to DevService', [provider.provide === SIGNAL_STORE_DEVTOOLS, provider.useExisting === DevService], [true, true]);
 
 section('events flow only while devtools are active');
 const devtools = new DevService();
@@ -25,15 +25,15 @@ devtools.action$.subscribe((event) => {
 
 type State = { user: { name: string }; list: number[] };
 const store = signalStore.createStore<State>({ user: { name: 'Ann' }, list: [1] }, 'demo');
-const draft = store.$draft;
+const state = signalStore.getStore<State>('demo').state;
 
-draft.user.name = 'quiet';
+state.user.name = 'quiet';
 await Promise.resolve();
 check('nothing is emitted while inactive', events, []);
 
 signalStore.devActivation(true);
-draft.user.name = 'Ada';
-draft.list.push(2);
+state.user.name = 'Ada';
+state.list.push(2);
 store.user.name(); // the first tracked read of a path registers a computed
 await Promise.resolve();
 check('writes, array operations and computed registration are reported', events, [
@@ -47,10 +47,18 @@ const history: string[] = [];
 devtools.readAction$.subscribe((event) => event && history.push(event.type));
 check('readAction$ is a BehaviorSubject: it replays the latest event', history, ['COMPUTED_STORE_UPDATE']);
 
+section('on-demand proxy counters');
+signalStore.setMetricsThrottle(1000);
+signalStore.emitProxyMetrics('demo');
+signalStore.emitProxyMetrics('demo');
+await Promise.resolve();
+check('one sample within the interval', events.slice(3), ['PROXY_METRICS demo proxy-cache']);
+check('samples do not enter history', history, ['COMPUTED_STORE_UPDATE']);
+
 section('switching off');
 signalStore.devActivation(false);
-draft.user.name = 'silent again';
+state.user.name = 'silent again';
 await Promise.resolve();
-check('no further events', events.length, 3);
+check('no further events', events.length, 4);
 
 console.log('\n05-devtools: all checks passed');

@@ -3,7 +3,7 @@ import { Inject, Injectable, InjectionToken, Optional } from '@angular/core';
 import { Observable, type Subscription } from 'rxjs';
 import { normalizeDotPath } from '@adsq/jsnq/data-engine';
 import { CreateStore } from './create-store';
-import { createNode } from '../proxy/proxy-handler';
+import { createNode, inspectCache } from '../proxy/proxy-handler';
 import { segmentsOf } from '../internal/path';
 import type { StoreProxy } from '../proxy/types';
 
@@ -19,6 +19,7 @@ export interface AngularStoreDevtools {
 export const SIGNAL_STORE_DEVTOOLS = new InjectionToken<AngularStoreDevtools>('SIGNAL_STORE_DEVTOOLS');
 
 export interface CreateStoreOptions {
+  metricsThrottleMs?: number;
   cloneInitialValue?: 'none' | 'structured';
   strict?: { invalidPath?: boolean; rootRxjs?: boolean; deleteUndefined?: boolean };
   [option: string]: unknown;
@@ -29,7 +30,12 @@ const EMPTY = new Observable<never>((s) => s.complete());
 
 @Injectable({ providedIn: 'root' })
 export class SignalStore {
-  devActive = false;
+  private active = false;
+  private generation = 0;
+  private throttleMs = 0;
+  private intervals: Record<string, number> = Object.create(null);
+  get devActive(): boolean { return this.active; }
+  set devActive(active: boolean) { this.devActivation(active); }
   private instances: Record<string, CreateStore> = Object.create(null);
   private proxies: Record<string, unknown> = Object.create(null);
   private limits: Record<string, number> = Object.create(null);
@@ -39,22 +45,58 @@ export class SignalStore {
 
   get devAction$() { return this.devService?.action$ ?? EMPTY; }
   get devReadAction$() { return this.devService?.readAction$ ?? EMPTY; }
-  attachDevtools(devtools: AngularStoreDevtools | null): void { this.devService = devtools; }
+  attachDevtools(devtools: AngularStoreDevtools | null): void {
+    if (devtools === this.devService) return;
+    this.devService = devtools;
+    this.resetTracking();
+  }
   getDevtoolsAdapter(): AngularStoreDevtools | undefined { return this.devService ?? undefined; }
-  devActivation(active: boolean): void { this.devActive = active; }
+  devActivation(active: boolean): void {
+    if (this.active === active) return;
+    this.active = active;
+    this.resetTracking();
+  }
+  private resetTracking(): void {
+    this.generation++;
+    for (const instance of Object.values(this.instances)) this.track(instance);
+  }
+  private track(instance: CreateStore): void {
+    instance.host.metrics = this.active && this.devService
+      ? { hits: 0, misses: 0, lastSample: -Infinity } : undefined;
+  }
   bindDevActivation(active$: Observable<boolean>): Subscription { return active$.subscribe((a) => this.devActivation(!!a)); }
-  setMetricsThrottle(_ms: number): void {}
-  emitProxyMetrics(): void {}
+  setMetricsThrottle(ms: number): void {
+    this.throttleMs = Number.isFinite(ms) ? Math.max(ms, 0) : 0;
+  }
+
+  /** On-demand snapshots. No timer, polling, key enumeration or clock read on the get trap. */
+  emitProxyMetrics(storeName?: string): void {
+    if (!this.active || !this.devService) return;
+    const now = performance.now();
+    for (const name of storeName === undefined ? Object.keys(this.instances) : [storeName]) {
+      const metrics = this.instances[name]?.host.metrics;
+      if (!metrics || now - metrics.lastSample < (this.intervals[name] ?? this.throttleMs)) continue;
+      metrics.lastSample = now;
+      const { hits, misses } = metrics;
+      this.emitDevAction(name, { type: 'PROXY_METRICS', payload: {
+        path: 'proxy-cache', hits, misses, hitRate: hits / (hits + misses || 1),
+        cacheSize: inspectCache(this.instances[name].proxy), cacheKeys: [], cacheDump: [],
+      } });
+    }
+  }
 
   emitDevAction(storeName: string, action: DevToolsEvent): void {
-    if (!this.devActive) return;
-    const event = { ...action, storeName };
-    queueMicrotask(() => this.devService?.emitAction(event));
-    this.devService?.emitRead(event);
+    const adapter = this.devService;
+    if (!this.active || !adapter) return;
+    const event = { ...action, storeName }, generation = this.generation;
+    queueMicrotask(() => {
+      if (generation === this.generation) adapter.emitAction(event);
+    });
+    if (action.type !== 'PROXY_METRICS') adapter.emitRead(event);
   }
 
   emitDevReadAction(storeName: string, data: DevToolsEvent): void {
-    this.devService?.emitRead({ ...data, storeName });
+    if (this.active && data.type !== 'PROXY_METRICS') this.devService?.emitRead({ ...data, storeName });
   }
 
   createStore<T extends object>(val: T, name: string, options?: CreateStoreOptions): StoreProxy<T> {
@@ -68,6 +110,9 @@ export class SignalStore {
     instance.core.root.set(initial as Record<string, unknown>);
     instance.host.strictInvalidPath = !!options?.strict?.invalidPath;
     instance.host.strictDeleteUndefined = !!options?.strict?.deleteUndefined;
+    if (options?.metricsThrottleMs !== undefined && Number.isFinite(options.metricsThrottleMs)) {
+      this.intervals[name] = Math.max(0, options.metricsThrottleMs);
+    }
     const proxy = instance.proxy;
     this.instances[name] = instance as unknown as CreateStore;
     this.proxies[name] = proxy;
@@ -108,11 +153,18 @@ export class SignalStore {
   getStore<T extends object = Record<string, unknown>>(name: string): CreateStore<T> {
     return this.instances[name] as unknown as CreateStore<T>;
   }
-  registerStoreInstance(name: string, instance: CreateStore): void { if (name && !this.instances[name]) this.instances[name] = instance; }
+  registerStoreInstance(name: string, instance: CreateStore): void {
+    if (!name || this.instances[name]) return;
+    this.instances[name] = instance;
+    instance.host.cacheLimit = this.limits[name];
+    this.track(instance);
+  }
 
   destroyStore(name: string): void {
     const instance = this.instances[name];
     if (!instance && !this.proxies[name]) return;
+    if (instance) instance.host.metrics = undefined;
+    delete this.intervals[name];
     try { instance?.destroy(); } catch (e) { console.warn('SignalStore storeInstance destroy error:', e); }
     delete this.instances[name];
     delete this.proxies[name];
@@ -140,9 +192,22 @@ export class SignalStore {
   read(storeName: string, path: string): unknown { return this.getStore(storeName).core.read(normalizeDotPath(path)); }
   readStore(storeName: string, path: string): unknown { return this.read(storeName, path); }
   getSignalValue(storeName: string, path: string): unknown { return this.read(storeName, path); }
-  setProxyCacheLimit(storeName: string, limit: number): void { if (storeName) this.limits[storeName] = Math.max(0, Math.floor(limit)); }
+  setProxyCacheLimit(storeName: string, limit: number): void {
+    if (!storeName || !Number.isFinite(limit)) return;
+    const cap = Math.max(0, Math.floor(limit));
+    this.limits[storeName] = cap;
+    const instance = this.instances[storeName];
+    if (instance && instance.host.cacheLimit !== cap) {
+      instance.host.cacheLimit = cap;
+      inspectCache(instance.proxy, true);
+    }
+  }
   getProxyCacheLimit(storeName: string): number | undefined { return this.limits[storeName]; }
-  clearProxyCacheLimit(storeName: string): void { delete this.limits[storeName]; }
+  clearProxyCacheLimit(storeName: string): void {
+    delete this.limits[storeName];
+    const instance = this.instances[storeName];
+    if (instance) instance.host.cacheLimit = undefined;
+  }
   select<R>(storeName: string, selector: (state: any) => R): R { return selector(this.getStore(storeName).returnStore()); }
 }
 
