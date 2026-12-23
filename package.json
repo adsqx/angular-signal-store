@@ -38,8 +38,8 @@
     "AGENTS.md"
   ],
   "scripts": {
-    "bench:pipeline": "node --conditions=browser ../jsnq/bench/pipeline.mjs angular:angular=.",
-    "bench:size": "node ../jsnq/bench/sizes.mjs angular:angular=.",
+    "bench:pipeline": "node --conditions=browser ../jsnq/bench/pipeline.mjs --require-jsnq=declared angular:angular=.",
+    "bench:size": "node ../jsnq/bench/sizes.mjs --require-jsnq=declared angular:angular=.",
     "build": "ng-packagr -p ng-package.json -c tsconfig.lib.json",
     "prepare": "npm run build && npm run verify:exports && npm run test:package",
     "typecheck": "tsc --noEmit",
@@ -71,7 +71,7 @@
     "rxjs": "7.8.2",
     "tslib": "^2.8.1",
     "typescript": "5.8.3",
-    "@adsq/jsnq": "git+https://github.com/adsqx/jsnq.git#45ab83de1b8fdb9d8f2fc75d1db2367f9fa70a38"
+    "@adsq/jsnq": "git+https://github.com/adsqx/jsnq.git#b5f3abded34f9a27551314d6e755a74c624caf68"
   },
   "keywords": [
     "angular",

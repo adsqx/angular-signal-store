@@ -80,7 +80,7 @@ The lockfile pins the tested JSNQ source while 0.2.1 is unpublished. To consume 
 repositories in an application with the framework installed, enable lifecycle scripts and run
 
 ```sh
-npm install 'git+https://github.com/adsqx/jsnq.git#45ab83de1b8fdb9d8f2fc75d1db2367f9fa70a38' 'git+https://github.com/adsqx/angular-signal-store.git#main'
+npm install 'git+https://github.com/adsqx/jsnq.git#b5f3abded34f9a27551314d6e755a74c624caf68' 'git+https://github.com/adsqx/angular-signal-store.git#main'
 ```
 
 For the published release use
@@ -846,17 +846,22 @@ copy-on-write mode, while Angular retains its own signal tree and observable not
 ## Stage benchmarks
 
 The three stores use one [JSNQ benchmark runner](https://github.com/adsqx/jsnq/tree/main/bench).
-Check out JSNQ at `../jsnq` next to this repository. From the store checkout run
+Check out the current JSNQ `main` at `../jsnq` next to this repository.
+Tests and benchmarks use the full Git SHA in `devDependencies` and the lockfiles.
+Use `npm ci` with lifecycle scripts enabled so the Git dependency builds from source.
+The two benchmark commands check the Git declaration against both the npm lock and
+the installation record in `node_modules` before measuring. From the store checkout run
 
 ```sh
 npm ci
 npm run --silent bench:pipeline -- --quick --stage=state --stage=state-cached
+npm run --silent bench:pipeline -- --quick --stage=batch-sparse --stage=batch-repeat --rows=512 --writes=8 --observers=64
 npm run --silent bench:pipeline -- --stage=notify --rows=512 --observers=64 --profile --jsonl
 npm ci --prefix ../jsnq/bench
 npm run --silent bench:pipeline -- --quick --compare
 npm run --silent bench:size
 ```
 
-The first two measurements require only the checkout and the built store. The last two use
+The store-only measurements require only the checkout and the built store. The last two use
 the separate comparison dependencies. The JSON report includes round medians, p95, projection counts for notifications, and optional V8 self-time samples.
 These are store operations. To measure a component, profile its rendering separately.
