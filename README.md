@@ -3,17 +3,13 @@
 [![npm](https://img.shields.io/npm/v/@adsq/angular-signal-store)](https://www.npmjs.com/package/@adsq/angular-signal-store)
 [![license: MIT](https://img.shields.io/npm/l/@adsq/angular-signal-store)](./LICENSE)
 
-Version 0.4.0 is the signal-tree core (previously developed beside the store as `v2_new`).
-A write copies the path from the root and notifies only the signals of that path. The previous
-engine stays in git history, in the commit before this one.
-
 Signal-based state for Angular, exposed as a **callable nested proxy**. Reading a path is a
 call, writing it is an assignment, and each path is its own Angular signal:
 
 <!-- check: prelude=store run=false -->
 ```ts
 store.user.name();              // read: in a template or computed(), this subscribes to user.name only
-draft.user.name = 'Ada';        // write: wakes the consumers of user.name (and of its parents), nothing else
+store.batch(state => { state.user.name = 'Ada'; });
 ```
 
 There are no actions, reducers, selectors, `async` pipes or manual subscriptions. Templates
@@ -51,7 +47,43 @@ read the store directly, event handlers assign to it, and Angular's signal graph
 - [Contributing and verification](#contributing-and-verification)
 - [License](#license)
 
+## Shared JSON write API
+
+The source version exports the same `createStore` factory in Angular, React and Solid.
+Each call creates an independent instance. Read `api.proxy.user.name()` in a template or computed signal. Use the injected `SignalStore` service for shared names and devtools.
+
+```ts
+import { createStore } from '@adsq/angular-signal-store';
+
+const api = createStore({ user: { name: 'Ann', tags: [] as string[] } });
+api.state.user.name = 'Ada';
+api.batch(state => {
+  state.user.tags.push('admin');
+  state.user.name = 'Ada Lovelace';
+});
+```
+
+Use the live, untracked `state` view for writes. Reads that drive rendering use the framework's
+reactive API. The write syntax is shared. React rolls back failed batches, while Angular and Solid
+flush edits already made in a batch.
+
+Use nonempty identifier keys for portable writes. Angular and Solid use dot paths internally.
+A state write, delete or nested view with a literal dot, opening bracket or backslash in a
+key throws instead of changing a different branch. For example, use `state.a.b` for a nested
+property. React also supports literal keys such as `state['a.b']`.
+
 ## Install
+
+The registry command below installs the published release. The common factory and `state`
+view require this source revision. For source development, run `npm ci` in the checkout.
+The lockfile pins the tested JSNQ source while 0.2.1 is unpublished. To consume both Git
+repositories in an application with the framework installed, enable lifecycle scripts and run
+
+```sh
+npm install 'git+https://github.com/adsqx/jsnq.git#45ab83de1b8fdb9d8f2fc75d1db2367f9fa70a38' 'git+https://github.com/adsqx/angular-signal-store.git#main'
+```
+
+For the published release use
 
 ```sh
 npm install @adsq/angular-signal-store
@@ -63,7 +95,7 @@ bun add @adsq/angular-signal-store
 | --- | --- | --- |
 | `@angular/core` | `>=20.0.0 <23.0.0` | Angular 20, 21 and 22. |
 | `rxjs` | `^6.5.3 \|\| ^7.4.0` | Used for `getObservable` and `select`. |
-| `@adsq/jsnq` | `^0.2.0` | The core uses its small path engine, so it is always required at runtime. Its query pipeline is only loaded through the optional `/jsnq` entry. |
+| `@adsq/jsnq` | `^0.2.1` | The core uses its small path engine, so it is always required at runtime. Its query pipeline is only loaded through the optional `/jsnq` entry. |
 
 npm and bun install peers automatically. Under strict installers (pnpm, Yarn PnP) declare
 `@adsq/jsnq` in your own `package.json` too, especially if you import JSNQ operators
@@ -86,15 +118,16 @@ type AppState = {
 
 @Injectable({ providedIn: 'root' })
 export class AppStore {
-  readonly store = inject(SignalStore).createStore<AppState>({
+  private readonly registry = inject(SignalStore);
+  readonly store = this.registry.createStore<AppState>({
     user: { name: 'Ann', tags: ['admin'] },
     dashboard: { tiles: 12 },
     services: [{ name: 'api', rps: 120 }],
     history: [],
   }, 'app');
 
-  /** The store as plain, typed JSON: assignments compile and go through the store. */
-  readonly draft = this.store.$draft;
+  /** The same paths as writable JSON, with untracked reads. */
+  readonly state = this.registry.getStore<AppState>('app').state;
 }
 ```
 
@@ -118,7 +151,7 @@ export class DashboardComponent {
   protected readonly store = this.app.store;
 
   addTile(): void {
-    this.app.draft.dashboard.tiles = this.store.dashboard.tiles() + 1;
+    this.app.state.dashboard.tiles = this.store.dashboard.tiles() + 1;
   }
 }
 ```
@@ -126,8 +159,9 @@ export class DashboardComponent {
 Clicking the button re-renders the `{{ store.dashboard.tiles() }}` binding. The
 `{{ store.user.name() }}` binding is not touched.
 
-The rule to remember: **read through `store` with a call, write through `draft` (or any
-assignment) without one.**
+Use `store` for reactive reads. Use `state` for ordinary JSON assignments.
+If you only have the proxy, `store.batch(state => { state.dashboard.tiles++; })` gives
+you the same typed write view. A field named `state` remains available as `store.state()`.
 
 ## Core concepts
 
@@ -140,23 +174,26 @@ is also callable.
 | --- | --- |
 | `store.user.name()` | Returns the value. Inside `computed()`, `effect()` or a template it subscribes to the path `user.name`. |
 | `store.user()` | Returns the whole branch. Treat it as a read-only snapshot. |
-| `draft.user.name = 'Ada'` | Writes the value and wakes consumers of `user.name` and of its ancestors (`user`). |
-| `draft.user.preferences = {}` | Creates or replaces a branch. Its descendants are woken too. |
-| `draft.user.tags.push('x')` | Array mutation through the proxy. Wakes tag consumers, `length` and shifted indices. |
+| `state.user.name = 'Ada'` | Writes the value and wakes consumers of `user.name` and of its ancestors (`user`). |
+| `state.user.preferences = {}` | Creates or replaces a branch. Its descendants are woken too. |
+| `state.user.tags.push('x')` | Array mutation through the proxy. Wakes tag consumers, `length` and shifted indices. |
 | `store.user.tags.length` | Reactive length, no call. |
-| `delete draft.user.preferences` | Removes the key. Assigning `undefined` removes it as well. |
+| `delete state.user.preferences` | Removes the key. Assigning `undefined` removes it as well. |
 
-How it works, in one paragraph: each path lazily gets a version signal and a `computed` that
-reads it. A call on the proxy reads that computed, so Angular tracks it like any other signal.
-A write bumps the version of the written path and of each ancestor. Sibling paths keep their
-versions, so their consumers stay asleep. Nothing is allocated for paths nobody touches.
+The store creates Angular signals lazily along observed paths. A write refreshes those
+signals and the relevant ancestors and descendants. Unchanged references skip notification.
+Reading a container protects that snapshot from later writes, including inside the same batch.
+Merely navigating `state.user` hands out a path proxy, so repeated JSON writes can reuse
+a private copy until a snapshot escapes.
 
 Facts worth knowing early:
 
 - **Missing paths read as `undefined`, not as a callable.** `store.user.preferences.theme()`
   throws a `TypeError` while `preferences` does not exist. Create parents first or guard with
   `store.user.preferences?.theme?.()`.
-- **Writes keep the reference you pass.** After `draft.user = obj`, mutate through the proxy,
+  A previously acquired array slot is a path handle. After a splice its call may yield
+  `undefined` even when the handle is still cached. Guard indices that may disappear.
+- **Writes keep the reference you pass.** After `state.user = obj`, mutate through the proxy,
   not through `obj`; mutating `obj` directly bypasses the wake.
 - **Keys are paths.** A key containing `.` is interpreted as a nested path, and unsafe names
   such as `__proto__` are rejected.
@@ -169,10 +206,10 @@ The initial data is cloned when `createStore` runs. Everything reactive around i
 demand-driven:
 
 - nested proxies are created on first navigation;
-- version signals and path computeds are created on first tracked read;
+- path signals and computeds are created on first tracked read;
 - RxJS `BehaviorSubject`s, array query memos and computed selections exist only once you use
   the API that needs them;
-- proxy caches are size-bounded and array query memos are held through `WeakRef`;
+- each node caches up to 200 child proxies and 16 argument identities per array query method;
 - the query engine and devtools are separate entry points and are never loaded implicitly;
 - named-store waiters exist only while code awaits a store.
 
@@ -226,21 +263,21 @@ Writes stay ordinary assignments, so an event handler is a one-liner.
 <!-- check: prelude=store -->
 ```ts
 // push returns the new length, like Array#push
-draft.services.push({ name: 'db', rps: 40 });     // => 2
-draft.services.unshift({ name: 'edge', rps: 5 }); // => 3
-draft.services.sort((a, b) => b.rps - a.rps);     // api 120, db 40, edge 5
-draft.services.pop();                             // removes 'edge'
-draft.services.splice(1, 1);                      // removes 'db'
+state.services.push({ name: 'db', rps: 40 });     // => 2
+state.services.unshift({ name: 'edge', rps: 5 }); // => 3
+state.services.sort((a, b) => b.rps - a.rps);     // api 120, db 40, edge 5
+state.services.pop();                             // removes 'edge'
+state.services.splice(1, 1);                      // removes 'db'
 
 store.services.length;                            // => 1
 store.services()[0].name;                         // => 'api'
 store.services[0].rps();                          // => 120
-draft.services[0].rps = 6;                        // write one item's leaf
+state.services[0].rps = 6;                        // write one item's leaf
 store.services[0].rps();                          // => 6
 ```
 
-- Mutators (`push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`) return what the
-  native method returns and wake the array, its `length`, and consumers of shifted indices
+- Mutators (`push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`, `fill`, `copyWithin`) return what the
+  native method returns. A size change wakes `length`. Reordering wakes consumers of changed indices
   (for example `rows[1].id()` after `rows.splice(0, 1)`).
 - Iterate with `store.services()`. `for (const s of store.services)` on the proxy itself is
   not supported.
@@ -264,11 +301,10 @@ const busy = computed(() => store.services().filter((s) => s.rps > 50));
 const total = computed(() => store.services().reduce((sum, s) => sum + s.rps, 0));
 ```
 
-The proxy also answers the read-only array methods `find`, `findIndex`, `filter`, `map`,
-`some`, `every`, `includes`, `indexOf` and `reduce` directly, but **at runtime they return a
-memoised signal**, not a value: `store.services.filter(fn)()`. The bundled declarations
-describe them as the plain `Array` methods, so prefer the `computed()` form above in
-TypeScript code.
+`find`, `findIndex`, `filter`, `map`, `some`, `every`, `includes`, `indexOf` and `reduce`
+on a callable array return typed, memoised Angular signals. For example,
+`store.services.filter(s => s.rps > 50)()` reads a filtered array.
+The corresponding operations on `state.services` are ordinary untracked array reads.
 
 ### Typed array helpers
 
@@ -286,13 +322,11 @@ store.deleteByIndex('services', 0);
 store.lengthOfArray('services');                              // => 0
 ```
 
-A fluent chain is available on the store instance (`SignalStore#getStore(name)`):
+The fluent array chain is available on both the proxy and the store instance.
 
 <!-- check: prelude=store -->
 ```ts
-import type { CreateStore } from '@adsq/angular-signal-store';
-
-const instance = signalStore.getStore('app') as unknown as CreateStore<AppState>;
+const instance = signalStore.getStore<AppState>('app');
 instance.array('services').push({ name: 'cache', rps: 9 }).sort((a, b) => a.rps - b.rps);
 store.services.length;                                        // => 2
 ```
@@ -304,9 +338,9 @@ be observed as one coherent update:
 
 <!-- check: prelude=store -->
 ```ts
-store.batch(() => {
-  draft.user.name = 'Ada';
-  draft.dashboard.tiles = 16;
+store.batch(state => {
+  state.user.name = 'Ada';
+  state.dashboard.tiles = 16;
 });
 store.user.name();                                // => 'Ada'
 ```
@@ -321,32 +355,10 @@ callback's result. A single write needs no batch.
 
 ### Manual wake
 
-In 0.4.0 there are no wake modes and no version signals. `wakeUp(path)` and `wakeup(path)`
-re-emit an object or array at that path (a shallow copy). A primitive path is unchanged.
-`dependencyMode`, `versionBump` and the proxy-cache limit are accepted and ignored.
-
-`wakeUp(path)` is for a change made outside the proxy. `returnStore()` is a snapshot: editing
-that object is not tracked.
-
-<!-- check: prelude=store -->
-```ts
-store.wakeUp('user.name', 'grained'); // exact path only
-store.wakeUp('user.name', 'leaf');    // path plus its parent chain (the default)
-```
-
-| Mode | Paths dirtied | Use case |
-| --- | --- | --- |
-| `grained` | Exact requested path only | Leaf consumers only. |
-| `leaf` | Requested path plus its parent chain | Default; container consumers refresh too. |
-
-`exact` and `granular` are aliases of `grained`. (The type also accepts two legacy
-misspellings, `graied` and `graned`; do not use them.) `wakeup` is a lowercase alias of
-`wakeUp`.
-
-The store option `dependencyMode: 'exact' | 'container'` is separate from explicit wakes: it
-decides whether tracked reads depend on the exact path (`exact`, the default) or on the parent
-container (`container`, coarser). In `container` mode a development-time warning is logged when
-very broad dependencies are detected.
+After editing data outside the proxy, call `store.wakeUp('user.name')` to refresh
+the affected signals. The lowercase alias `wakeup` also works. Object and array wakes
+use a shallow copy. An unchanged primitive skips notification. Legacy mode arguments,
+`dependencyMode` and `versionBump` are accepted for compatibility and ignored.
 
 ## Queries and bulk mutation with JSNQ
 
@@ -370,15 +382,6 @@ import update from '@adsq/jsnq/operators/update';
 
 type User = { id: number; name: string; active: boolean; score: number };
 
-// The bundled declarations do not include these proxy methods yet; declare what you use.
-interface Queryable<T> {
-  mutate(...operators: unknown[]): T[];
-  $query(...operators: unknown[]): T[];
-  $queryOne(...operators: unknown[]): T | null;
-  $liveQuery(...operators: unknown[]): () => T[];
-  $liveQueryOne(...operators: unknown[]): () => T | null;
-}
-
 const signalStore = new SignalStore(null);
 const store = signalStore.createStore<{ users: User[] }>({
   users: [
@@ -386,7 +389,7 @@ const store = signalStore.createStore<{ users: User[] }>({
     { id: 2, name: 'Bob', active: false, score: 2 },
   ],
 }, 'users');
-const users = store.users as unknown as Queryable<User>;
+const users = store.users;
 
 users.mutate(where('active', '===', true), update('score', (score: number) => score + 1));
 
@@ -461,10 +464,10 @@ it. Beyond that, the store offers RxJS entry points:
 ```ts
 const seen: string[] = [];
 const subscription = store.getObservable('user.name').subscribe((name) => seen.push(name)); // emits the current value first
-const tiles = store.getComputed('dashboard.tiles');                                          // Signal<number>
+const tiles = store.getComputed('dashboard.tiles')!;                                          // Signal<number>
 const label$ = store.select(() => `${store.user.name()} (${store.dashboard.tiles()})`);      // Observable<string>
 
-draft.user.name = 'Ada';
+state.user.name = 'Ada';
 seen;                                                                                        // => ['Ann', 'Ada']
 tiles();                                                                                     // => 12
 subscription.unsubscribe();
@@ -486,8 +489,7 @@ const label = toSignal(store.select(() => store.user.name()), { requireSync: tru
 - `computedOf(project)` is the same projection as an Angular `Signal`; a plain
   `computed(() => ...)` is equivalent and preferred.
 - At runtime nested proxies also expose `subscribe(...)` and `pipe(...)`
-  (`store.user.name.pipe(map(...))`); they are not in the type declarations, so use
-  `getObservable` from TypeScript.
+  (`store.user.name.pipe(map(...))`) with RxJS types.
 
 Known limitation in this release: `select()` subscribers do not re-emit for writes made inside
 `batch()`. Signals and `getObservable` are unaffected.
@@ -544,55 +546,45 @@ devtools.action$.subscribe((event) => {
 
 ## TypeScript notes
 
-The declarations describe reads and path-based APIs precisely, and are loose or silent about
-a few proxy-only behaviours. Know these edges:
+The state can be a `type` or an `interface`. A callable leaf and a JSON value have different
+TypeScript types. Keep `store.user.name()` for reactive reads and assign through `state`.
+The state view strips `readonly` recursively, preserving tuple positions and optional keys.
 
-**State can be a `type` or an `interface`.** `createStore<T extends object>` accepts both.
-
-**Reads are typed.** `store.user.name()` is `string`, `store.services()` is the element array,
-`store.services.length` is `number`, and `@for` items are typed.
-
-**Write like plain JSON with `$draft`.** A leaf's declared type is callable
-(`string & (() => string)`), so `store.user.name = 'Ada'` does not compile under `strict`.
-`store.$draft` is the same store typed as plain, deep-mutable data (`Draft<AppState>`):
-
-<!-- check: prelude=store-bare -->
 ```ts
-const draft = store.$draft;
+const api = signalStore.getStore<AppState>('app');
+const { state } = api;
+state.user.name = 'Ada';
+state.user.tags.push('maintainer');
+state.services.find(s => s.name === 'api')!.rps = 90;
 
-draft.user.name = 'Ada';
-draft.user.tags.push('maintainer');
-draft.dashboard.tiles = draft.dashboard.tiles + 1;
-draft.services.find((s) => s.name === 'api')!.rps = 90; // elements are drafts too
+const count = store.batch(state => {
+  state.dashboard.tiles++;
+  return state.dashboard.tiles;
+});
 ```
 
-Every write through `$draft` takes the store's normal write path (same precise wakes, same
-devtools events), and array mutators call the store's array methods. Reads through `$draft`
-return the current plain values **without** subscribing anything: use `store.x()` for reactive
-reads in templates and computeds, `$draft` for typed writes and imperative reads.
-`CreateStore#draft` is the same view. `store.setValue('user.name', 'Ada')` also writes, but it is
-not type-safe: a fallback overload accepts any path and any value.
+`api.state`, `api.draft`, `store.$draft` and the batch argument share one write view.
+A zero-argument batch callback still works. JSON reads see pending edits without subscribing.
+A retained JSON proxy follows its path after a parent replacement or array reorder.
+Use `store.user()` to retain the snapshot at the time of the read.
 
-**Reads infer from literal paths.** `store.getComputed('dashboard.tiles')` is `Signal<number>` and
-`store.readStore('user.name')` is `string | undefined`. Path arguments are autocompleted from
-your state type, but a mistyped path still compiles (its value type is `unknown`).
-
-**Other edges**
-
-| Situation | What to do |
-| --- | --- |
-| `useStore(name)` returns `StoreProxy<StoreData>` | Cast: `signalStore.useStore('app') as unknown as StoreProxy<AppState>`. `waitForStore<AppState>()` is typed. |
-| `getStore(name)` returns `CreateStore<StoreData>` | Cast to `CreateStore<AppState>` (through `unknown`) for typed array chains. |
-| `mutate`, `$query`, `$liveQuery`, ... are not declared | Declare the `Queryable<T>` interface shown above. |
-| Optional or dynamic keys | Declare `preferences?: Record<string, unknown>` (or an index signature) and guard reads with `?.`. |
+- `setValue` and `setValueObserve` check the value for known literal paths, including
+  `services[0].rps` and `services.0.rps`. Dynamic strings and unknown paths are still
+  accepted for compatibility. Use `state` when you need key completion and typo detection.
+- `readStore('user.name')` gives `string | undefined`. An absent path also makes
+  `getComputed` return `undefined`. Guard optional paths with `?.`.
+- `useStore<AppState>`, `getStore<AppState>` and `waitForStore<AppState>` accept the state
+  type explicitly. Look up an instance only after its owner creates it.
+- Array JSNQ methods are typed. Their query result defaults to the element type.
+  Supply the matched type explicitly for a nested search, e.g. `users.$query<Tag>(...)`.
 
 ## Performance
 
 The repository ships a micro-benchmark, `test/store-throughput-bench.ts`. It measures the raw
-proxy layer: it turns read tracking and behavior updates off and has no reactive consumers,
+proxy layer with behavior updates disabled and no reactive consumers,
 so it shows how much the proxy costs per operation, not end-to-end render time.
 
-Measured on this repository revision, on a shared 4 vCPU Intel Xeon @ 2.80 GHz VM (Linux 6.18),
+Historical baseline before the state-view refactor, on a shared 4 vCPU Intel Xeon @ 2.80 GHz VM (Linux 6.18),
 running `bun 1.3.11`. The script itself reports the median of 5 rounds; the figures below are
 the **median of 11 separate runs** of the script (host load average 2.3 to 4.1 while running,
 so absolute numbers are conservative). A second set of 9 runs earlier the same day agreed with
@@ -618,7 +610,7 @@ Reproduce:
 bun test/store-throughput-bench.ts   # or: npm run bench:store
 ```
 
-Bundle size, measured on this revision from the ng-packagr output with esbuild
+Historical bundle-size baseline from ng-packagr output with esbuild
 (`--bundle --minify`, `@angular/*` and `rxjs` external):
 
 | Entry | Minified | Gzip | Brotli |
@@ -640,8 +632,8 @@ they return. "Root proxy" means the value returned by `createStore` / `useStore`
 
 | Entry | Exports |
 | --- | --- |
-| `@adsq/angular-signal-store` | `SignalStore` (also the default export), `CreateStore`, `SIGNAL_STORE_DEVTOOLS`, types `StoreProxy`, `Draft`, `WaitForStoreOptions`, `AngularStoreDevtools`, `DevToolsEvent`, and the `Signal` type re-exported from Angular. |
-| `@adsq/angular-signal-store/jsnq` | Side effect: registers the query engine. Also exports `angularJsnqBridge` (the registered bridge object). |
+| `@adsq/angular-signal-store` | `SignalStore` (also the default export), `CreateStore`, `SIGNAL_STORE_DEVTOOLS`, types `StoreProxy`, `ProxyCallable`, `StorePathValue`, `Draft`, `WaitForStoreOptions`, `AngularStoreDevtools`, `DevToolsEvent`, and the `Signal` type re-exported from Angular. |
+| `@adsq/angular-signal-store/jsnq` | Side effect: registers the query engine. |
 | `@adsq/angular-signal-store/devtools` | `provideSignalStoreDevtools()`, `DevService`, types `AngularStoreDevtools`, `DevToolsEvent`. |
 
 ### `SignalStore` (root service)
@@ -654,7 +646,7 @@ Injectable, `providedIn: 'root'`. The constructor takes an optional `AngularStor
 | Create | `createStore<T>(initial, name, options?)` | Creates and registers a store; returns `StoreProxy<T>`. Throws on an empty or duplicate name. |
 | Lookup | `useStore(name)` | The proxy. Throws when the store does not exist. |
 | | `waitForStore<T>(name, { timeoutMs?, signal? })` | `Promise<StoreProxy<T>>`; resolves when the store is created. |
-| | `getStore(name)` | The `CreateStore` instance, or `undefined`. |
+| | `getStore<T>(name)` | The `CreateStore<T>` instance, or `undefined`. |
 | Lifecycle | `destroyStore(name)` / `removeStore(name)` | Clears caches, timers and the registry entry. |
 | One-shot reads | `read(name, path)`, `readStore(name, path)`, `getSignalValue(name, path)` | Non-reactive read of a raw path value. |
 | | `select(name, selector)` | Non-reactive typed read: `selector(rootValue)`. Not the same as `store.select`. |
@@ -670,22 +662,13 @@ Injectable, `providedIn: 'root'`. The constructor takes an optional `AngularStor
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `dependencyMode` | `'exact'` | `'exact'` tracks the exact path; `'container'` tracks the parent container. |
 | `cloneInitialValue` | clone | Any value except `'none'` `structuredClone`s the initial data. `'none'` uses the object you pass. |
 | `strict.invalidPath` | off | Throw (instead of warning) when a proxy write or delete targets an invalid path. |
 | `strict.deleteUndefined` | off | Throw when a write assigns `undefined` or a key is deleted. |
-| `strict.rootRxjs` | off | Throw when `pipe`/`subscribe` is used on the root proxy while `rxjsAllowedOnRoot` is `false`. |
-| `rxjsAllowedOnRoot` | `true` | Allow `pipe`/`subscribe` on the root proxy. |
-| `proxyCacheMaxSize` | `1000` | Size of the proxy cache. |
-| `metricsThrottleMs` | `250` | Devtools metrics throttle; applies to the whole `SignalStore`. |
-| `useInPlaceIteration` | `false` | Read dot paths without splitting them. |
-| `versionBump.partialInvalidation` | `false` | Wake only the exact written path, not its ancestors. Container consumers then go stale; opt in deliberately. |
-| `versionBump.strategy`, `versionBump.throttleMs` | `'microtask'`, `0` | Scheduling of deferred version flushes (`'microtask'` or `'raf'`). |
 
 ### Root proxy and `CreateStore` methods
 
-The root proxy exposes the methods below. `CreateStore` (what `getStore` returns) has the same
-methods plus `array()`, `destroy()` and tuning setters.
+The callable proxy exposes store methods. The instance also exposes the writable `state` view.
 
 | Group | Method | Description |
 | --- | --- | --- |
@@ -694,19 +677,19 @@ methods plus `array()`, `destroy()` and tuning setters.
 | Reactive | `getComputed(path)` | `Signal` for the path. |
 | | `getObservable(path)`, `getBehaviorSubject(path)` | RxJS view of the path. |
 | | `select(project)`, `computedOf(project)` | Observable / Signal projection with dependency tracking. |
-| Write | `draft` | Same view as `store.$draft`: plain, typed JSON whose writes go through the store. |
+| Write | `instance.state`, `instance.draft` | Untracked, writable JSON. Also available as `store.$draft`. |
 | | `setValue(path, value)`, `setValueObserve(path, value)` | Write a path. Throws on an invalid path. |
 | | `deleteValue(path)` | Remove a key. |
-| | `batch(fn)` | Group writes; returns `fn`'s result. |
-| | `wakeUp(path, mode?)`, `wakeup` | Manual invalidation. Modes `leaf` (default), `grained`. |
-| Array (path-based) | `setArrayMethod(path, value, method, ...args)` | Run a mutator by name (`push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`). |
+| | `batch(fn)` | Calls `fn(state)` and returns its result after grouping writes. |
+| | `wakeUp(path, mode?)`, `wakeup` | Manual invalidation. The legacy mode is ignored. |
+| Array (path-based) | `setArrayMethod(path, value, method, ...args)` | Run a mutator by name (`push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`, `fill`, `copyWithin`). |
 | | `queryArray(path, value, method, ...args)` | Run a query by name; also `'length'`. |
 | | `findInArray`, `findIndexInArray`, `filterArray`, `mapArray`, `reduceArray`, `someArray`, `everyArray`, `includesInArray`, `indexOfInArray`, `lengthOfArray` | Typed non-reactive queries. |
 | | `updateArrayItem(path, index, value)`, `updateArrayItemByFind(path, predicate, value)` | Replace an element. |
 | | `deleteFromArray(path, predicate)`, `deleteByIndex(path, index)` | Remove elements. |
 | Housekeeping | `cleanupPath(path)` | Drop derived resources under a path. |
 | | `enableDevTools(name, showVisualizer?)` | Devtools hook; see [Devtools](#devtools). |
-| Instance only | `array(path)` | Fluent chain: `push`, `unshift`, `pop`, `shift`, `sort`, `splice`, `update`, `updateByFind`, `delete`, `deleteByIndex`, `find`, `findIndex`, `filter`, `map`, `reduce`, `some`, `every`, `includes`, `indexOf`, `length`. |
+| Fluent | `array(path)` | Fluent chain: `push`, `unshift`, `pop`, `shift`, `sort`, `splice`, `update`, `updateByFind`, `delete`, `deleteByIndex`, `find`, `findIndex`, `filter`, `map`, `reduce`, `some`, `every`, `includes`, `indexOf`, `length`. |
 | | `destroy()` | Prefer `signalStore.destroyStore(name)`. |
 
 Also declared, but internal plumbing rather than day-to-day API: `addToComputeStore`,
@@ -722,7 +705,7 @@ Available on every nested proxy (`store.a.b`):
 | `node()` | Reactive read of the value. |
 | `node = value` / `delete node` | Write / remove. `undefined` removes. |
 | `node.length` | Reactive length of an array. |
-| `push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse` | Array mutators. |
+| `push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`, `fill`, `copyWithin` | Array mutators. |
 | `find`, `findIndex`, `filter`, `map`, `some`, `every`, `includes`, `indexOf`, `reduce` | Array queries; return memoised signals. |
 | `node[0]`, `node.child` | Child proxy (or `undefined` if the path does not exist). |
 | `$val`, `$signal` | Current value (untracked) / path signal, on every node. |
@@ -730,10 +713,10 @@ Available on every nested proxy (`store.a.b`):
 | `mutate`, `$mutate` | JSNQ mutation (needs `/jsnq`). |
 | `$query`, `$queryOne`, `$liveQuery`, `$liveQueryOne` | JSNQ reads (need `/jsnq`). |
 | `query`, `pipeline` | JSNQ builders returning signals of result nodes (need `/jsnq`). |
-| `pipe`, `subscribe` | RxJS view of the node (runtime only, not declared). |
+| `pipe`, `subscribe` | Typed RxJS view of the node. |
 
-A state key with the same name as one of these members, or, on the root, as one of the root
-methods (`select`, `batch`, `setValue`, `array`, ...), is shadowed by the member. Rename the key.
+Proxy members such as `batch` shadow same-named data. Use the plain state view to write
+those fields and `getComputed(path)` to observe them, or choose another name.
 
 ### Devtools contract
 
@@ -746,7 +729,7 @@ contract as a `BehaviorSubject` bus with additional typed emit helpers.
 
 **`TypeError: ... is not a function` or `Cannot read properties of undefined` on a read.**
 The path does not exist. Missing paths are `undefined`, not callables. Create the parent
-first (`draft.user.preferences = {}`), initialise the field, or guard with `?.`.
+first (`state.user.preferences = {}`), initialise the field, or guard with `?.`.
 
 **`service.name is not a function` (or a compile error) inside `@for`.** Items of
 `store.services()` are plain values. Write `service.name`, not `service.name()`.
@@ -757,7 +740,7 @@ memoised signals. Call the result, or use `computed(() => store.services().filte
 **`for (const s of store.services)` throws "not iterable".** Iterate the value:
 `for (const s of store.services())`.
 
-**`Type 'string' is not assignable to type 'string & (() => string)'`.** Leaves are typed as
+**TypeScript rejects a direct assignment to a callable leaf.** Leaves are typed as
 callables. Assign through a write view or use `setValue`; see [TypeScript notes](#typescript-notes).
 
 **`mutate() needs the JSNQ integration. Import '@adsq/angular-signal-store/jsnq' ...`.**
@@ -772,7 +755,7 @@ method (`select`, `batch`, `mutate`, `query`, `pipeline`, `length` on arrays, ..
 Keys containing `.` are read as nested paths.
 
 **I mutated an object and nothing re-rendered.** The store only wakes writes that go through
-the proxy. After `draft.user = obj`, changing `obj` (or an object returned by `store.user()`)
+the proxy. After `state.user = obj`, changing `obj` (or an object returned by `store.user()`)
 bypasses it. Mutate through the proxy, or call `wakeUp(path)` after an out-of-band change.
 
 **Assigning `undefined` removed the key.** That is by design: `undefined` deletes. Use `null`
@@ -859,3 +842,21 @@ when a raw read occurs between two writes in the same batch. Untouched branches 
 A splice refreshes only observed rows in its changed range; a same-length replacement does not
 recompute following rows. The core ownership rules are shared with the Solid adapter's opt-in
 copy-on-write mode, while Angular retains its own signal tree and observable notifications.
+
+## Stage benchmarks
+
+The three stores use one [JSNQ benchmark runner](https://github.com/adsqx/jsnq/tree/main/bench).
+Check out JSNQ at `../jsnq` next to this repository. From the store checkout run
+
+```sh
+npm ci
+npm run --silent bench:pipeline -- --quick --stage=state --stage=state-cached
+npm run --silent bench:pipeline -- --stage=notify --rows=512 --observers=64 --profile --jsonl
+npm ci --prefix ../jsnq/bench
+npm run --silent bench:pipeline -- --quick --compare
+npm run --silent bench:size
+```
+
+The first two measurements require only the checkout and the built store. The last two use
+the separate comparison dependencies. The JSON report includes round medians, p95, projection counts for notifications, and optional V8 self-time samples.
+These are store operations. To measure a component, profile its rendering separately.

@@ -3,9 +3,9 @@ import { Inject, Injectable, InjectionToken, Optional } from '@angular/core';
 import { Observable, type Subscription } from 'rxjs';
 import { normalizeDotPath } from '@adsq/jsnq/data-engine';
 import { CreateStore } from './create-store';
-import { createNode } from './proxy';
-import { segmentsOf } from './core';
-import type { StoreProxy } from './proxy-types';
+import { createNode } from '../proxy/proxy-handler';
+import { segmentsOf } from '../internal/path';
+import type { StoreProxy } from '../proxy/types';
 
 export interface DevToolsEvent { type: string; payload?: Record<string, unknown>; storeName?: string }
 export interface AngularStoreDevtools {
@@ -105,7 +105,9 @@ export class SignalStore {
     });
   }
 
-  getStore(name: string): CreateStore { return this.instances[name]!; }
+  getStore<T extends object = Record<string, unknown>>(name: string): CreateStore<T> {
+    return this.instances[name] as unknown as CreateStore<T>;
+  }
   registerStoreInstance(name: string, instance: CreateStore): void { if (name && !this.instances[name]) this.instances[name] = instance; }
 
   destroyStore(name: string): void {
@@ -142,4 +144,11 @@ export class SignalStore {
   getProxyCacheLimit(storeName: string): number | undefined { return this.limits[storeName]; }
   clearProxyCacheLimit(storeName: string): void { delete this.limits[storeName]; }
   select<R>(storeName: string, selector: (state: any) => R): R { return selector(this.getStore(storeName).returnStore()); }
+}
+
+/** Local factory with an isolated registry. Inject SignalStore for shared named stores and devtools. */
+export function createStore<T extends object>(initial: T, options?: CreateStoreOptions): CreateStore<T> {
+  const registry = new SignalStore();
+  registry.createStore(initial, 'local', options);
+  return registry.getStore<T>('local');
 }

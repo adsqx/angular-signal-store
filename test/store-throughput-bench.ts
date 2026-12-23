@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { SignalStore } from '../src';
+import { SignalStore } from '../src/public-api';
 
 type BenchCase = {
   name: string;

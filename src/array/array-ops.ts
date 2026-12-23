@@ -1,18 +1,22 @@
 /** Array mutations and queries over the immutable core: a mutation edits an owned copy of the array. */
-import { jsonSpliceStart } from '@adsq/jsnq/data-engine';
-import type { Range, StoreCore } from './core';
-import { segmentsOf } from './core';
+import { jsonSpliceStart, type JsonArrayRange as Range } from '@adsq/jsnq/data-engine';
+import type { StoreCore } from '../core/store-core';
+import { segmentsOf } from '../internal/path';
 
 export type Predicate = (item: unknown, index: number, array: unknown[]) => unknown;
 export const asPredicate = (input: unknown): Predicate =>
   typeof input === 'function' ? (input as Predicate) : (item) => item === input;
 
-export const MUTATIONS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'reverse', 'sort']);
+export const MUTATIONS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'reverse', 'sort', 'fill', 'copyWithin']);
 export const QUERIES = new Set(['find', 'findIndex', 'filter', 'map', 'reduce', 'some', 'every', 'includes', 'indexOf']);
 
 /** Runs a native array method on an owned copy of the array at `path`; undefined when it holds no array. */
 export function arrayOp(core: StoreCore, path: string, method: string, args: unknown[]): unknown {
-  if (!Array.isArray(core.peek(path))) return undefined;
+  if (!MUTATIONS.has(method)) throw new Error(`Unknown array mutation: ${method}`);
+  const array = core.peek(path);
+  if (!Array.isArray(array)) return undefined;
+  if (!args.length && (method === 'push' || method === 'unshift')) return array.length;
+  if (!array.length && (method === 'pop' || method === 'shift')) return undefined;
   let result: unknown;
   // Elements that can have changed: push/pop touch only the tail, splice starts at its index.
   const range: Range = { from: 0, until: 0 };
@@ -33,7 +37,7 @@ export function arrayOp(core: StoreCore, path: string, method: string, args: unk
       }
     }
     return copy;
-  }, range);
+  }, range, path);
   // reverse/sort return the edited receiver; removed items can also share nested state.
   if (result !== null && typeof result === 'object') core.seal();
   return result;
@@ -55,12 +59,13 @@ const QUERY_RUN: Record<string, (arr: unknown[], input: unknown, extra: unknown[
 /** `method` over `array` (the store's queryArray semantics). */
 export function runQuery(array: unknown, method: string, input: unknown, extra: unknown[] = []): unknown {
   if (!Array.isArray(array)) return method === 'length' ? 0 : method === 'filter' || method === 'map' ? [] : undefined;
+  if (!Object.hasOwn(QUERY_RUN, method)) throw new Error(`Unknown array query: ${method}`);
   return QUERY_RUN[method]!(array, input, extra);
 }
 
 /** Store-API argument forms of setArrayMethod: (val, 'push', ...more) / ({start, deleteCount, items}, 'splice') / ('pop'). */
 export function nativeArgs(method: string, val: unknown, extra: unknown[]): unknown[] {
-  if (method === 'push' || method === 'unshift') return [val, ...extra];
+  if (method === 'push' || method === 'unshift' || method === 'fill' || method === 'copyWithin') return [val, ...extra];
   if (method === 'sort') return val === undefined ? [] : [val];
   if (method === 'splice') {
     const op = val as { start: number; deleteCount?: number; items?: unknown[] };

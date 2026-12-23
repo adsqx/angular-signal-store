@@ -1,11 +1,13 @@
 import type {Signal} from '@angular/core';
-import type {Draft} from '@adsq/jsnq/core/types';
+import type { Draft, JsonOperator } from '@adsq/jsnq/core/types';
 import type {Observable,Subscribable} from 'rxjs';
-import type {CreateStore} from './create-store';
+import type {CreateStore} from '../core/create-store';
 
 type Key = string | number;
+
 type ArrayPathHead<T, C extends string> = T extends readonly (infer E)[]
-  ? C extends `${number}` ? C extends keyof T ? T[C] : E : unknown
+  ? C extends 'length' ? number
+    : C extends `${number}` ? C extends keyof T ? T[C] : E : unknown
   : C extends keyof T ? T[C] : unknown;
 type Normalize<P extends string> =
   P extends `${infer A}[${infer I}]${infer Tail}` ? Normalize<`${A}.${I}${Tail}`> : P;
@@ -45,6 +47,14 @@ export interface ArrayChain<T> {
 }
 
 type ArraySignal<T> = {
+  /** Enabled at runtime by importing the optional /jsnq entry. */
+  mutate(...ops: JsonOperator[]): T[];
+  $mutate(...ops: JsonOperator[]): T[];
+  $query<R = T>(...ops: JsonOperator[]): R[];
+  $queryOne<R = T>(...ops: JsonOperator[]): R | null;
+  $liveQuery<R = T>(...ops: JsonOperator[]): () => R[];
+  $liveQueryOne<R = T>(...ops: JsonOperator[]): () => R | null;
+
   readonly [index:number]: ProxyCallable<T>;
   readonly length:number;
   push(...items:T[]):number;
@@ -54,6 +64,8 @@ type ArraySignal<T> = {
   splice(start:number,deleteCount?:number,...items:T[]):T[];
   sort(compare?:(a:T,b:T)=>number):T[];
   reverse():T[];
+  fill(value: T, start?: number, end?: number): T[];
+  copyWithin(target: number, start: number, end?: number): T[];
   find<S extends T>(predicate:Guard<T,S>):Signal<S|undefined>;
   find(predicate:Predicate<T>):Signal<T|undefined>;
   find(value:T):Signal<T|undefined>;
@@ -72,10 +84,10 @@ type ArraySignal<T> = {
   includes(value:T):Signal<boolean>;
   indexOf(value:T):Signal<number>;
 };
-type NodeFields<T> = T extends readonly (infer E)[] ? ArraySignal<E> & {
+type NodeFields<T> = [T] extends [never] ? {} : T extends readonly (infer E)[] ? ArraySignal<E> & {
     readonly [K in keyof T & `${number}`]: ProxyCallable<T[K]>
   }
-  : T extends object ? { readonly [K in keyof T & Key]:ProxyCallable<T[K]> } : {};
+  : T extends object ? { readonly [K in keyof T as K extends Key ? K : never]: ProxyCallable<T[K]> } : {};
 export type ProxyCallable<T> = (()=>T) & NodeFields<NonNullable<T>> & {
   readonly $signal:Signal<T>;
   readonly $val:T;
@@ -83,17 +95,21 @@ export type ProxyCallable<T> = (()=>T) & NodeFields<NonNullable<T>> & {
   readonly pipe:Observable<T>['pipe'];
 };
 /** Callable service operations exposed by the root proxy (not its instance data). */
-export interface StoreMethods<T extends object> extends Pick<CreateStore<T>,
-  | "returnStore" | "setValue" | "setValueObserve" | "setValueFast" | "deleteValue"
-  | "batch" | "readStore" | "getSignalValue" | "getComputed" | "addToComputeStore"
-  | "deleteFromComputeStore" | "getBehaviorSubject" | "getObservable" | "select" | "computedOf"
-  | "wakeup" | "wakeUp" | "wakeUpVersionPath" | "wakeUpMutationPath" | "wakeUpArrayMutation"
-  | "updateBehaviorsBySegments" | "commitMutationPrecise" | "setDependencyMode" | "setTrackReads" | "setCloneComputedOutputs"
-  | "setPreciseMutationWake" | "setBehaviorUpdatesEnabled" | "prefetchCursorWithNode" | "cleanupPath" | "destroy"
-  | "enableDevTools" | "setArrayMethod" | "setArrayMethodRef" | "queryArray" | "findInArray"
-  | "findIndexInArray" | "filterArray" | "mapArray" | "reduceArray" | "someArray"
-  | "everyArray" | "includesInArray" | "indexOfInArray" | "lengthOfArray" | "updateArrayItem"
-  | "updateArrayItemByFind" | "deleteFromArray" | "deleteByIndex" | "array"> {}
-export type StoreProxy<T extends object = Record<string,unknown>> = {
-  readonly [K in Exclude<keyof T,keyof StoreMethods<T>>]:ProxyCallable<T[K]>
-} & StoreMethods<T> & {readonly $draft:Draft<T>};
+const STORE_METHODS = [
+  'returnStore', 'setValue', 'setValueObserve', 'setValueFast', 'deleteValue',
+  'batch', 'readStore', 'getSignalValue', 'getComputed', 'addToComputeStore',
+  'deleteFromComputeStore', 'getBehaviorSubject', 'getObservable', 'select', 'computedOf',
+  'wakeup', 'wakeUp', 'wakeUpVersionPath', 'wakeUpMutationPath', 'wakeUpArrayMutation',
+  'updateBehaviorsBySegments', 'commitMutationPrecise', 'setDependencyMode', 'setTrackReads', 'setCloneComputedOutputs',
+  'setPreciseMutationWake', 'setBehaviorUpdatesEnabled', 'prefetchCursorWithNode', 'cleanupPath', 'destroy',
+  'enableDevTools', 'setArrayMethod', 'setArrayMethodRef', 'queryArray', 'findInArray',
+  'findIndexInArray', 'filterArray', 'mapArray', 'reduceArray', 'someArray',
+  'everyArray', 'includesInArray', 'indexOfInArray', 'lengthOfArray', 'updateArrayItem',
+  'updateArrayItemByFind', 'deleteFromArray', 'deleteByIndex', 'array',
+] as const satisfies readonly (keyof CreateStore)[];
+export const ROOT_METHODS: ReadonlySet<string> = new Set(STORE_METHODS);
+export type StoreMethods<T extends object> = Pick<CreateStore<T>, typeof STORE_METHODS[number]>;
+
+export type StoreProxy<T extends object = Record<string, unknown>> = {
+  readonly [K in keyof T as K extends keyof StoreMethods<T> | '$draft' ? never : K]: ProxyCallable<T[K]>
+} & StoreMethods<T> & { readonly $draft: Draft<T> };

@@ -38,6 +38,8 @@
     "AGENTS.md"
   ],
   "scripts": {
+    "bench:pipeline": "node --conditions=browser ../jsnq/bench/pipeline.mjs angular:angular=.",
+    "bench:size": "node ../jsnq/bench/sizes.mjs angular:angular=.",
     "build": "ng-packagr -p ng-package.json -c tsconfig.lib.json",
     "prepare": "npm run build && npm run verify:exports && npm run test:package",
     "typecheck": "tsc --noEmit",

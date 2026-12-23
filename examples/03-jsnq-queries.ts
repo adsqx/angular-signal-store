@@ -14,15 +14,6 @@ import { check, section } from './_check';
 
 type User = { id: number; name: string; active: boolean; score: number };
 
-// The bundled declarations do not include the proxy's JSNQ methods; declare what you use.
-interface Queryable<T> {
-  mutate(...operators: unknown[]): T[];
-  $query(...operators: unknown[]): T[];
-  $queryOne(...operators: unknown[]): T | null;
-  $liveQuery(...operators: unknown[]): () => T[];
-  $liveQueryOne(...operators: unknown[]): () => T | null;
-}
-
 const signalStore = new SignalStore(null);
 const store = signalStore.createStore<{ users: User[] }>({
   users: [
@@ -31,7 +22,7 @@ const store = signalStore.createStore<{ users: User[] }>({
     { id: 3, name: 'Cy', active: true, score: 30 },
   ],
 }, 'users');
-const users = store.users as unknown as Queryable<User>;
+const users = store.users;
 
 section('without the entry point');
 let message = '';

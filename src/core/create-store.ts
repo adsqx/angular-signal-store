@@ -2,22 +2,24 @@
 import { computed, untracked, type Signal } from '@angular/core';
 import { Observable, type BehaviorSubject } from 'rxjs';
 import { isValidDotPath, normalizeDotPath } from '@adsq/jsnq/data-engine';
-import { StoreCore, isObj, segmentsOf } from './core';
-import { arrayOp, asPredicate, nativeArgs, runQuery } from './arrays';
-import { createRoot, type ProxyHost } from './proxy';
-import { draftView } from './draft';
+import { StoreCore } from './store-core';
+import { type Data, isObj, segmentsOf } from '../internal/path';
+import { arrayChain } from '../array/array-chain';
+import { arrayOp, asPredicate, nativeArgs, runQuery } from '../array/array-ops';
+import { createRoot, type ProxyHost } from '../proxy/proxy-handler';
+import { draftView, unwrap } from '../proxy/draft';
 import { jsnqApi, requireJsnq } from './jsnq-contract';
 import type { SignalStore } from './signal-store';
 import type { Draft } from '@adsq/jsnq/core/types';
-import type { ArrayChain, ArrayItem, Predicate, StorePathValue, StoreProxy } from './proxy-types';
+import type { ArrayChain, ArrayItem, Predicate, StorePathValue, StoreProxy } from '../proxy/types';
 
-type Data = Record<string, unknown>;
 const shallow = (v: unknown): unknown => (Array.isArray(v) ? v.slice() : isObj(v) ? { ...v } : v);
 
 export class CreateStore<T extends object = Data> {
   readonly core = new StoreCore({});
   preciseMutationWake = false;
   private proxyRef?: unknown;
+  private stateRef?: Draft<T>;
   private readonly drafts = new Map<string, object>();
   private readonly computeds = new Map<string, Signal<unknown>>();
   /** The proxy tree's view of this store (kept off the instance so its names never shadow data keys). */
@@ -31,14 +33,16 @@ export class CreateStore<T extends object = Data> {
       strictInvalidPath: false,
       strictDeleteUndefined: false,
       set(path, value) {
-        if (value === undefined) return this.remove(path);
         if (!isValidDotPath(path)) return self.invalidPath('setValueFast', path);
-        self.setValueFast(path, value);
+        const data = unwrap(value);
+        if (data === undefined) return this.remove(path);
+        self.setValueFast(path, data);
       },
       remove(path) {
         if (this.strictDeleteUndefined) throw new Error(`Delete operation is not allowed in strict mode for path: ${path}`);
         if (!isValidDotPath(path)) return self.invalidPath('deleteValue', path);
-        self.deleteValue(path);
+        // Existing subjects follow the commit. A plain delete must not allocate a new one.
+        self.put(normalizeDotPath(path), undefined, 'delete');
       },
       arrayMutation: (path, method, args) => this.arrayMutation(path, method, args),
       draft: () => this.draft,
@@ -59,7 +63,9 @@ export class CreateStore<T extends object = Data> {
   returnStore(): T { return this.store; }
   /** The callable store proxy (also what `select` / `computedOf` projections receive). */
   get proxy(): StoreProxy<T> { return (this.proxyRef ??= createRoot(this.host)) as StoreProxy<T>; }
-  get draft(): Draft<T> { return draftView(this.host, '', this.drafts) as Draft<T>; }
+  /** Untracked JSON view. Every write takes the same path as an assignment on the proxy. */
+  get state(): Draft<T> { return this.stateRef ??= draftView(this.host, '', this.drafts) as Draft<T>; }
+  get draft(): Draft<T> { return this.state; }
   get createServiceGetter(): undefined { return undefined; }
   get getCreateService(): undefined { return undefined; }
   get computedStore(): Record<string, Signal<unknown>> { return Object.fromEntries(this.computeds); }
@@ -83,28 +89,34 @@ export class CreateStore<T extends object = Data> {
   }
 
   // Writes
-  private put(normalized: string, value: unknown, observe: boolean): void {
+  private put(normalized: string, value: unknown, mode: 'write' | 'observe' | 'delete'): void {
+    const remove = mode !== 'write' && value === undefined;
     const segs = segmentsOf(normalized);
-    const previous = observe && value === undefined ? this.core.remove(segs) : this.core.write(segs, value, normalized);
-    if (observe) this.core.subject(normalized);
-    this.dev('SET_VALUE_OBSERVE', { path: normalized, value, oldValue: previous });
-    // Unlike the current store, a removed path keeps its subjects: subscribers see `undefined`, then the next value.
+    const previous = remove ? this.core.remove(segs) : this.core.write(segs, value, normalized);
+    if (mode === 'observe') this.core.subject(normalized);
+    if (this.signalStore.devActive) this.dev('SET_VALUE_OBSERVE', { path: normalized, value, oldValue: previous });
   }
 
-  setValue(path: string, value: unknown): void { this.put(this.valid(path, 'setValue'), value, true); }
-  setValueObserve(path: string, value: unknown): void { this.put(this.valid(path, 'observe operation'), value, true); }
-  setValueFast(path: string, value: unknown): void { this.put(path, value, false); }
-  deleteValue(path: string): void { this.put(this.valid(path, 'delete operation'), undefined, true); }
-  batch<R>(fn: () => R): R { return this.core.batch(fn); }
+  setValue<P extends string>(path: P, value: NoInfer<StorePathValue<T, P>> | undefined): void;
+  setValue(path: string, value: unknown): void { this.put(this.valid(path, 'setValue'), unwrap(value), 'observe'); }
+  setValueObserve<P extends string>(path: P, value: NoInfer<StorePathValue<T, P>> | undefined): void;
+  setValueObserve(path: string, value: unknown): void { this.put(this.valid(path, 'observe operation'), unwrap(value), 'observe'); }
+  setValueFast(path: string, value: unknown): void { this.put(normalizeDotPath(path), value, 'write'); }
+  deleteValue(path: string): void { this.put(this.valid(path, 'delete operation'), undefined, 'observe'); }
+  batch<R>(fn: (state: Draft<T>) => R): R {
+    return this.core.batch(() => fn(this.state));
+  }
 
   // Reads and reactive accessors
+  readStore<P extends string>(path: P): StorePathValue<T, P> | undefined;
   readStore(path: string): unknown { return path && typeof path === 'string' ? this.core.read(path) : undefined; }
+  getSignalValue<P extends string>(path: P): StorePathValue<T, P> | undefined;
   getSignalValue(path: string): unknown { return isValidDotPath(path) ? this.core.read(path) : undefined; }
 
   getComputed<P extends string>(path: P): Signal<StorePathValue<T,P>> | undefined;
   getComputed(path: string): Signal<unknown> | undefined {
     const normalized = this.valid(path, 'computed signal');
-    if (this.core.read(normalized) === undefined) return undefined;
+    if (this.core.peek(normalized) === undefined) return undefined;
     return this.register(normalized);
   }
 
@@ -112,7 +124,7 @@ export class CreateStore<T extends object = Data> {
     const node = this.core.node(normalized);
     if (!this.computeds.has(normalized)) {
       this.computeds.set(normalized, node);
-      this.dev('COMPUTED_STORE_UPDATE', { action: 'add', path: normalized, keys: [...this.computeds.keys()] });
+      if (this.signalStore.devActive) this.dev('COMPUTED_STORE_UPDATE', { action: 'add', path: normalized, keys: [...this.computeds.keys()] });
     }
     return node;
   }
@@ -178,6 +190,10 @@ export class CreateStore<T extends object = Data> {
 
   // Arrays
   private arrayMutation(path: string, method: string, args: unknown[]): unknown {
+    // Only inserted values can be views. Leave comparators and splice coercion alone.
+    if (method === 'push' || method === 'unshift' || method === 'splice' || method === 'fill') {
+      for (let i = method === 'splice' ? 2 : 0; i < args.length; i++) args[i] = unwrap(args[i]);
+    }
     const result = arrayOp(this.core, path, method, args);
     if (this.signalStore.devActive) this.dev('ARRAY_OPERATION', { path, method, args, newValue: this.core.read(path) });
     return result;
@@ -216,13 +232,14 @@ export class CreateStore<T extends object = Data> {
   indexOfInArray(path: string, v: unknown) { return this.queryArray(path, v, 'indexOf'); }
   lengthOfArray(path: string) { return this.queryArray(path, undefined, 'length'); }
 
+  updateArrayItem<P extends string>(path: P, index: number, newValue: NoInfer<ArrayItem<T, P>>): void;
   updateArrayItem(path: string, index: number, newValue: unknown): void {
     const array = this.arrayAt(path);
     if (!Number.isInteger(index) || index < 0 || index >= array.length) throw new Error(`Index ${index} out of bounds for array at ${path}`);
-    this.core.write([...segmentsOf(normalizeDotPath(path)), String(index)], newValue);
+    this.core.write([...segmentsOf(normalizeDotPath(path)), String(index)], unwrap(newValue));
   }
 
-  updateArrayItemByFind<P extends string>(path: P, predicate: Predicate<ArrayItem<T,P>> | ArrayItem<T,P>, newValue: unknown): void;
+  updateArrayItemByFind<P extends string>(path: P, predicate: Predicate<ArrayItem<T,P>> | ArrayItem<T,P>, newValue: NoInfer<ArrayItem<T, P>>): void;
   updateArrayItemByFind(path: string, predicate: unknown, newValue: unknown): void {
     const index = this.arrayAt(path).findIndex(asPredicate(predicate));
     if (index !== -1) this.updateArrayItem(path, index, newValue);
@@ -254,30 +271,6 @@ export class CreateStore<T extends object = Data> {
   /** Fluent, chainable array API for one path. */
   array<P extends string>(path: P): ArrayChain<ArrayItem<T,P>>;
   array(path: string): unknown {
-    const s = this;
-    const chain = {
-      push: (v: unknown) => (s.setArrayMethod(path, v, 'push'), chain),
-      unshift: (v: unknown) => (s.setArrayMethod(path, v, 'unshift'), chain),
-      pop: () => (s.setArrayMethod(path, 'pop'), chain),
-      shift: () => (s.setArrayMethod(path, 'shift'), chain),
-      sort: (fn?: unknown) => (s.setArrayMethod(path, fn, 'sort'), chain),
-      reverse: () => (s.setArrayMethod(path, undefined, 'reverse'), chain),
-      splice: (start: number, deleteCount = 0, ...items: unknown[]) => (s.setArrayMethod(path, { start, deleteCount, items }, 'splice'), chain),
-      update: (i: number, v: unknown) => (s.updateArrayItem(path, i, v), chain),
-      updateByFind: (p: unknown, v: unknown) => (s.updateArrayItemByFind(path, p, v), chain),
-      delete: (p: unknown) => (s.deleteFromArray(path, p), chain),
-      deleteByIndex: (i: number) => (s.deleteByIndex(path, i), chain),
-      find: (p: unknown) => s.queryArray(path, p, 'find'),
-      findIndex: (p: unknown) => s.queryArray(path, p, 'findIndex'),
-      filter: (p: unknown) => s.queryArray(path, p, 'filter'),
-      map: (f: unknown) => s.queryArray(path, f, 'map'),
-      reduce: (f: unknown, init: unknown) => s.queryArray(path, f, 'reduce', init),
-      some: (p: unknown) => s.queryArray(path, p, 'some'),
-      every: (p: unknown) => s.queryArray(path, p, 'every'),
-      includes: (v: unknown) => s.queryArray(path, v, 'includes'),
-      indexOf: (v: unknown) => s.queryArray(path, v, 'indexOf'),
-      length: () => s.queryArray(path, undefined, 'length'),
-    };
-    return chain;
+    return arrayChain(this, path);
   }
 }

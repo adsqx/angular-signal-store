@@ -1,6 +1,6 @@
 ---
 name: angular-signal-store
-description: Use @adsq/angular-signal-store to build Angular state as a callable nested proxy: reads like store.user.name(), writes like store.user.name = 'Ada', with per-path signal wake, batching, and optional JSNQ queries over arrays. Use when writing or reviewing Angular components, services, or templates in a project that depends on @adsq/angular-signal-store, and when building live-editing UIs such as slider-driven design tools.
+description: Use @adsq/angular-signal-store to build Angular state as a callable nested proxy: reads like store.user.name(), writes like state.user.name = 'Ada', with per-path signal wake, batching, and optional JSNQ queries over arrays. Use when writing or reviewing Angular components, services, or templates in a project that depends on @adsq/angular-signal-store, and when building live-editing UIs such as slider-driven design tools.
 ---
 
 # @adsq/angular-signal-store
@@ -47,8 +47,7 @@ The same applies to theme editors, layout inspectors, and property panels.
 
 ## Create the store
 
-Create it once, in a root service. Declare state with `type`, never `interface` (an interface
-fails the `Record<string, unknown>` constraint).
+Create it once in a root service. Both `type` and `interface` declarations work.
 
 ```ts
 import { Injectable, inject } from '@angular/core';
@@ -63,15 +62,16 @@ type AppState = {
 
 @Injectable({ providedIn: 'root' })
 export class AppStore {
-  readonly store = inject(SignalStore).createStore<AppState>({
+  private readonly registry = inject(SignalStore);
+  readonly store = this.registry.createStore<AppState>({
     user: { name: 'Ann', tags: ['admin'] },
     dashboard: { tiles: 12 },
     services: [{ name: 'api', rps: 120 }],
     history: [],
   }, 'app');
 
-  /** The store as plain, typed JSON: writes go through the store, reads are untracked. */
-  readonly draft = this.store.$draft;
+  /** The same paths as writable JSON, with untracked reads. */
+  readonly state = this.registry.getStore<AppState>('app').state;
 }
 ```
 
@@ -95,19 +95,19 @@ signalStore.destroyStore('dashboard'); // release it
 
 ## Read and write
 
-Read through `store` with a call; write with an assignment. The declared type of a leaf is
-callable, so under `strict` TypeScript rejects `store.user.name = 'Ada'`: assign through
-`store.$draft` (typed as the plain data; reads through it are untracked snapshots). `setValue(path, value)` also writes but is not type-checked (any path and value
-compile).
+Read through the callable proxy in Angular templates and projections. Use `state` from
+`signalStore.getStore<AppState>('app').state` for plain, typed assignments. A single
+`store.batch(state => …)` also supplies this view. The aliases `store.$draft` and
+`instance.draft` remain available. All these JSON reads are untracked.
 
 ```ts
 store.user.name();                                     // => 'Ann'
-draft.user.name = 'Ada';                               // write
-store.setValue('dashboard.tiles', 13);                 // also writes, but untyped
-draft.dashboard.tiles = store.dashboard.tiles() + 1;
-draft.user.tags.push('maintainer');
-draft.user.preferences = {};                           // create a branch before its children
-draft.user.preferences.theme = 'dark';
+state.user.name = 'Ada';                               // write
+store.setValue('dashboard.tiles', 13);                 // known paths check the value type
+state.dashboard.tiles = store.dashboard.tiles() + 1;
+state.user.tags.push('maintainer');
+state.user.preferences = {};                           // create a branch before its children
+state.user.preferences.theme = 'dark';
 store.user.preferences?.theme?.();                     // => 'dark'
 ```
 
@@ -115,7 +115,7 @@ store.user.preferences?.theme?.();                     // => 'dark'
   until `preferences` exists. Initialise fields, create parents first, or guard with `?.`.
 - **Assigning `undefined` deletes the key.** Use `null` for "no value".
 - **Writes keep the reference you pass**, and `store.x()` returns a snapshot. After
-  `draft.user = obj`, mutate through the proxy, never through `obj`.
+  `state.user = obj`, mutate through the proxy, never through `obj`.
 - State keys must not contain `.`, and must not shadow a proxy member (`select`, `batch`,
   `setValue`, `mutate`, `query`, `pipeline`, `length` on arrays, `$`-prefixed names).
 
@@ -149,7 +149,7 @@ export class DashboardComponent {
   protected readonly store = this.app.store;
 
   addTile(): void {
-    this.app.draft.dashboard.tiles = this.store.dashboard.tiles() + 1;
+    this.app.state.dashboard.tiles = this.store.dashboard.tiles() + 1;
   }
 }
 ```
@@ -167,22 +167,21 @@ Three rules cover every template:
 
 ```ts
 // push returns the new length, like Array#push
-draft.services.push({ name: 'db', rps: 40 });   // => 2
-draft.services.unshift({ name: 'edge', rps: 5 });
-draft.services.sort((a, b) => b.rps - a.rps);
-draft.services.pop();
-draft.services.splice(1, 1);
+state.services.push({ name: 'db', rps: 40 });   // => 2
+state.services.unshift({ name: 'edge', rps: 5 });
+state.services.sort((a, b) => b.rps - a.rps);
+state.services.pop();
+state.services.splice(1, 1);
 store.services.length;                          // => 1
 store.services[0].rps();                        // => 120
-draft.services[0].rps = 6;                      // item leaf write
+state.services[0].rps = 6;                      // item leaf write
 ```
 
-- Mutators (`push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`) return what the native
-  method returns and wake the array, its `length`, and shifted indices.
+- Mutators (`push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`, `fill`, `copyWithin`) return what the native
+  method returns. The `length` signal changes only when the size changes.
 - Iterate the value, `store.services()`. `for...of` on the proxy itself throws.
-- Derive with `computed(() => store.services().filter(...))`. The proxy's own `filter`, `find`,
-  `map`, `some`, `every`, `includes`, `indexOf`, `reduce` return a **signal** at runtime (call the
-  result), while the declarations describe plain `Array` methods, so prefer the `computed()` form.
+- Derive with `computed(() => store.services().filter(...))` or use the proxy's typed query
+  signals directly, as in `store.services.filter(s => s.rps > 100)()`.
 - Typed, non-reactive helpers: `findInArray`, `updateArrayItemByFind`, `updateArrayItem`,
   `deleteFromArray`, `deleteByIndex`, `lengthOfArray`. Paths accept `services.0.rps` and
   `services[0].rps`.
@@ -190,12 +189,11 @@ draft.services[0].rps = 6;                      // item leaf write
 ## Batching and wake modes
 
 ```ts
-store.batch(() => {
-  draft.user.name = 'Ada';
-  draft.dashboard.tiles = 16;
+store.batch(state => {
+  state.user.name = 'Ada';
+  state.dashboard.tiles = 16;
 });
-store.wakeUp('user.name', 'grained'); // exact path only
-store.wakeUp('user.name', 'leaf');    // path plus its parent chain (default)
+store.wakeUp('user.name'); // only needed after editing a snapshot outside the store
 ```
 
 Data writes inside `batch()` are synchronous (`store.readStore(path)` sees them), but signal
@@ -206,12 +204,8 @@ callback's result. A single write needs no batch.
 `wakeUp` invalidates a path without mutating data. Use it only after changing the underlying object
 outside the proxy (for example through `returnStore()`).
 
-| Mode | Paths dirtied | Use |
-| --- | --- | --- |
-| `grained` | Exact path only | Leaf consumers only. |
-| `leaf` | Path plus parent chain | Default; container consumers refresh too. |
-
-`exact` and `granular` are aliases of `grained`.
+Legacy mode arguments are ignored. Angular observes path values, with structural sharing
+for untouched branches. The `length` signal changes only when the size changes.
 
 ## Queries and bulk mutations (JSNQ)
 
@@ -227,20 +221,11 @@ import update from '@adsq/jsnq/operators/update';
 
 type User = { id: number; active: boolean; score: number };
 
-// The bundled declarations omit these proxy methods; declare the ones you use.
-interface Queryable<T> {
-  mutate(...operators: unknown[]): T[];
-  $query(...operators: unknown[]): T[];
-  $queryOne(...operators: unknown[]): T | null;
-  $liveQuery(...operators: unknown[]): () => T[];
-  $liveQueryOne(...operators: unknown[]): () => T | null;
-}
-
 const signalStore = new SignalStore(null);
 const store = signalStore.createStore<{ users: User[] }>({
   users: [{ id: 1, active: true, score: 0 }, { id: 2, active: false, score: 0 }],
 }, 'users');
-const users = store.users as unknown as Queryable<User>;
+const users = store.users;
 
 users.mutate(where('active', '===', true), update('score', (score: number) => score + 1));
 const active = users.$query(where('active', '===', true));    // => [{ id: 1, active: true, score: 1 }]
@@ -290,10 +275,10 @@ load it.
 
 - Never mirror store data into a `signal()`; read the store path instead.
 - Call leaves (`store.a.b()`); do not call `@for` items (`item.field`).
-- Read with `store`, assign with `draft`; never assign through the read-typed proxy.
-- Declare state with `type`; create the store once, in a root service.
+- Read with `store`, assign with `state`; never assign through the read-typed proxy.
+- Declare state with `type` or `interface` and create the store once, in a root service.
 - Use `track` in `@for`; prefer a stable id over `$index` for reordered data.
-- Reach for `batch()` only when several writes must be observed as one update.
+- Use `batch(state => …)` for typed updates through the proxy or to group related writes.
 - Import `@adsq/angular-signal-store/jsnq` once before using `mutate` / `$query`.
-- Derive array data with `computed(() => store.items()...)`, not the proxy's query methods.
+- Call the signal returned by a proxy query or derive inside `computed`.
 - Do not import from `dist/` or deep internal paths; use the documented entries only.

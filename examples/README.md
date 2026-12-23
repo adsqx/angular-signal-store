@@ -29,8 +29,8 @@ project the same imports resolve to the installed package.
 ## Conventions used
 
 - **`store`** is the proxy returned by `createStore`. Reads go through it with a call.
-- **`draft`** is `store as unknown as State`: the same runtime object typed as plain state, so
-  that assignments compile under `strict`. Use it for writes only.
+- **`state`** is `signalStore.getStore<AppState>(name).state` or the argument supplied by
+  `store.batch(state => …)`. It writes through the store and reads without subscribing.
 - `_check.ts` holds the tiny `check(label, actual, expected)` helper.
 
 These files are not part of the published package: the `files` whitelist in `package.json`

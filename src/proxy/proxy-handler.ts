@@ -1,19 +1,18 @@
 /** Callable proxies over the immutable core: `node()` reads (tracked), assignment writes, arrays expose their methods. */
-import { computed, type Signal } from '@angular/core';
+import type { Signal } from '@angular/core';
 import { getActiveConsumer } from '@angular/core/primitives/signals';
 import type { Observable, OperatorFunction } from 'rxjs';
 import { isValidDotPath, normalizeDotPath } from '@adsq/jsnq/data-engine';
-import { MUTATIONS, QUERIES, runQuery } from './arrays';
-import type { StoreCore } from './core';
+import { MUTATIONS, QUERIES } from '../array/array-ops';
+import { ROOT_METHODS } from './types';
+import { ArrayQueries } from './array-queries';
+import type { DraftHost } from './draft';
+import { childPath } from '../internal/path';
 
 /** What a proxy tree needs from its store instance. */
-export interface ProxyHost {
-  readonly core: StoreCore;
+export interface ProxyHost extends DraftHost {
   readonly strictInvalidPath: boolean;
   readonly strictDeleteUndefined: boolean;
-  set(path: string, value: unknown): void;
-  remove(path: string): void;
-  arrayMutation(path: string, method: string, args: unknown[]): unknown;
   draft(): unknown;
   member(key: string): unknown;
   apiMethod(key: string, path: string): unknown;
@@ -23,8 +22,10 @@ export interface ProxyHost {
 
 export const API_KEYS = new Set(['mutate', '$mutate', 'query', 'pipeline', '$query', '$queryOne', '$liveQuery', '$liveQueryOne']);
 const CHILD_CAP = 200;
-const QUERY_CAP = 16;
-type CachedQuery = { args: unknown[]; value: Signal<unknown> };
+interface CachedChild {
+  proxy: unknown;
+  version: number;
+}
 
 const stringify = (v: unknown): string => {
   try { return typeof v === 'object' ? JSON.stringify(v) : String(v); } catch { return String(v); }
@@ -36,11 +37,12 @@ const toPrimitive = (v: unknown, hint?: string): unknown => {
 };
 
 class Node implements ProxyHandler<object> {
-  private children: Record<string, unknown> = Object.create(null);
+  private children?: Record<string, CachedChild>;
   private childCount = 0;
   private sig?: Signal<unknown>;
+  private length?: Signal<unknown>;
   private methods?: Record<string, unknown>;
-  private queries?: Record<string, CachedQuery[]>;
+  private queries?: ArrayQueries;
 
   constructor(readonly host: ProxyHost, readonly path: string, readonly isRoot: boolean) {}
 
@@ -54,11 +56,11 @@ class Node implements ProxyHandler<object> {
       if (key === Symbol.toPrimitive) return this.method('@prim', () => (hint?: string) => toPrimitive(this.value(), hint));
       return key === Symbol.toStringTag ? Reflect.get(target, key) : undefined;
     }
-    const hit = this.children[key];
-    return hit !== undefined ? hit : this.miss(key);
+    const hit = this.children?.[key];
+    return hit && hit.version === this.host.core.structureVersion ? hit.proxy : this.miss(key, hit);
   }
 
-  private miss(key: string): unknown {
+  private miss(key: string, hit?: CachedChild): unknown {
     const { host, path } = this;
     if (key === '$val') return path ? host.core.read(path) : undefined;
     if (key === '$signal') return path ? host.core.node(normalizeDotPath(path)) : undefined;
@@ -68,58 +70,50 @@ class Node implements ProxyHandler<object> {
       if (key === 'toString') return this.method(key, () => () => stringify(this.value()));
       if (key === 'valueOf') return this.method(key, () => () => Object(this.value()));
       if (key === 'toJSON') return this.method(key, () => () => this.value());
-    } else {
-      const member = host.member(key);
-      if (member !== undefined) return member;
+    } else if (ROOT_METHODS.has(key)) {
+      return this.method(key, () => host.member(key));
     }
     if (path && (key === 'pipe' || key === 'subscribe')) return this.rx(key);
 
     const current = path ? host.core.peek(path) : undefined;
     if (Array.isArray(current)) {
       if (MUTATIONS.has(key)) {
-        return this.method(key, () => (...args: unknown[]) =>
-          (key === 'push' || key === 'unshift') && args.length === 0
-            ? (host.core.peek(path) as unknown[] | undefined)?.length
-            : host.arrayMutation(path, key, args));
+        return this.method(key, () => (...args: unknown[]) => host.arrayMutation(path, key, args));
       }
-      if (QUERIES.has(key)) return (...args: unknown[]) => this.query(key, args);
-      if (key === 'length') return (this.value() as unknown[] | undefined)?.length ?? current.length;
+      if (QUERIES.has(key)) {
+        return this.method(key, () => (...args: unknown[]) =>
+          (this.queries ??= new ArrayQueries(() => this.value())).query(key, args));
+      }
+      if (key === 'length') return (this.length ??= host.core.node(normalizeDotPath(childPath(path, key))))();
     }
 
-    const childPath = path ? `${path}.${key}` : key;
-    if (host.core.peek(childPath) === undefined) {
-      // A reactive read of a missing path still depends on it, so the consumer re-runs once it exists.
-      if (getActiveConsumer() !== null && isValidDotPath(childPath)) host.core.node(normalizeDotPath(childPath))();
+    const child = childPath(path, key);
+    if (host.core.peek(child) === undefined) {
+      // A reactive probe depends on the missing key so it runs again once the key exists.
+      if (getActiveConsumer() !== null && isValidDotPath(child)) host.core.node(normalizeDotPath(child))();
       return undefined;
     }
-    if (this.childCount >= CHILD_CAP) { this.children = Object.create(null); this.childCount = 0; }
+    // A data property called "push" or "length" may become an array member after a reorder.
+    const version = path && (key === 'length' || MUTATIONS.has(key) || QUERIES.has(key))
+      ? -1 : host.core.structureVersion;
+    if (hit) {
+      hit.version = version;
+      return hit.proxy;
+    }
+    if (!this.children || this.childCount >= CHILD_CAP) {
+      this.children = Object.create(null) as Record<string, CachedChild>;
+      this.childCount = 0;
+    }
     this.childCount++;
-    return (this.children[key] = createNode(host, childPath));
+    const proxy = createNode(host, child);
+    this.children[key] = { proxy, version };
+    return proxy;
   }
 
   /** Stable per node, so detached calls (`const push = list.push`) keep working. */
   private method(key: string, make: () => unknown): unknown {
     const methods = (this.methods ??= Object.create(null) as Record<string, unknown>);
     return (methods[key] ??= make());
-  }
-
-  /** `list.filter(fn)`: a memoized computed per (method, arguments). */
-  private query(method: string, args: unknown[]): Signal<unknown> {
-    const queries = (this.queries ??= Object.create(null) as Record<string, CachedQuery[]>);
-    const entries = (queries[method] ??= []);
-    // Closure source and serialized objects collapse distinct selectors. Compare
-    // arguments by identity and bound the number of captured values we retain.
-    const hit = entries.find((entry) => entry.args.length === args.length &&
-      entry.args.every((arg, i) => Object.is(arg, args[i])));
-    if (hit) return hit.value;
-    const value = computed(() => {
-      const result = runQuery(this.value(), method, args[0], args.slice(1));
-      if (method !== 'find' || !result || typeof result !== 'object') return result;
-      return Array.isArray(result) ? result.slice() : { ...result };
-    });
-    if (entries.length >= QUERY_CAP) entries.pop();
-    entries.unshift({ args, value });
-    return value;
   }
 
   private rx(key: 'pipe' | 'subscribe'): unknown {
@@ -133,20 +127,13 @@ class Node implements ProxyHandler<object> {
 
   set(_target: object, key: string | symbol, value: unknown): boolean {
     if (typeof key === 'symbol') return false;
-    const path = this.path ? `${this.path}.${key}` : key;
-    if (value === undefined) {
-      this.host.remove(path);
-      if (this.children[key] !== undefined) { delete this.children[key]; this.childCount--; }
-    } else {
-      this.host.set(path, value);
-    }
+    this.host.set(childPath(this.path, key), value);
     return true;
   }
 
   deleteProperty(_target: object, key: string | symbol): boolean {
     if (typeof key === 'symbol') return false;
-    this.host.remove(this.path ? `${this.path}.${key}` : key);
-    if (this.children[key] !== undefined) { delete this.children[key]; this.childCount--; }
+    this.host.remove(childPath(this.path, key));
     return true;
   }
 }
