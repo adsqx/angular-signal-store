@@ -5,7 +5,7 @@
     "": {
       "name": "@synestiqx/angular-signal-store",
       "devDependencies": {
-        "@adsq/jsnq": "^0.2.0",
+        "@adsq/jsnq": "git+https://github.com/adsqx/jsnq.git#45ab83de1b8fdb9d8f2fc75d1db2367f9fa70a38",
         "@angular/compiler": "20.3.26",
         "@angular/compiler-cli": "20.3.26",
         "@angular/core": "20.3.26",
@@ -15,14 +15,17 @@
         "typescript": "5.8.3",
       },
       "peerDependencies": {
-        "@adsq/jsnq": "^0.2.0",
+        "@adsq/jsnq": "^0.2.1",
         "@angular/core": ">=20.0.0 <23.0.0",
         "rxjs": "^6.5.3 || ^7.4.0",
       },
     },
   },
+  "trustedDependencies": [
+    "@adsq/jsnq",
+  ],
   "packages": {
-    "@adsq/jsnq": ["@adsq/jsnq@0.2.0", "", {}, "sha512-FiGhAbazNggDrClABtfWYI8cRHT1WiTH0l582YgqbOfZxxRqYXe123hQKweSZcpijCUjEnFo2Hlsvlyhlv7+WA=="],
+    "@adsq/jsnq": ["@adsq/jsnq@github:adsqx/jsnq#45ab83d", { "hasInstallScript": true }, "adsqx-jsnq-45ab83d", "sha512-PT1Vh+bMdl1O9m17pKifiI1iBhfmSgYE2i8fjSOYAaWN+ZhxfL0ew/mQt1N9bbYaebmV6V5B4Mt+rg11QESJCw=="],
 
     "@ampproject/remapping": ["@ampproject/remapping@2.3.0", "", { "dependencies": { "@jridgewell/gen-mapping": "^0.3.5", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-30iZtAPgz+LTIYoeivqYo853f02jBYSd5uGnGpkFV0M3xOt9aN73erkgYAmZU43x4VfqcnLxW9Kpg3R5LC4YYw=="],
 

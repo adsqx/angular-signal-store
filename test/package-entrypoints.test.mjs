@@ -28,3 +28,10 @@ ok(provideSignalStoreDevtools().provide === SIGNAL_STORE_DEVTOOLS, 'the /devtool
 
 if (failures) { console.error(`\n${failures} package check(s) failed`); process.exit(1); }
 console.log('\nAll package entry-point checks passed.');
+
+const { deleteElement } = await import('@adsq/jsnq');
+const retained = s.users();
+s.users.mutate(where('id', '===', 1), update('score', 9), deleteElement());
+if (s.users().length !== 1 || s.users()[0].id !== 2 || retained[0].score !== 5) {
+  throw new Error('Mixed JSNQ mutation must remove the row without editing a retained snapshot');
+}
