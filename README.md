@@ -494,6 +494,10 @@ const label = toSignal(store.select(() => store.user.name()), { requireSync: tru
 Known limitation in this release: `select()` subscribers do not re-emit for writes made inside
 `batch()`. Signals and `getObservable` are unaffected.
 
+JSON fields named `query`, `pipeline` or `mutate` take precedence over their bare
+operation aliases on objects. For example, `store.query()` reads a search string.
+Use `$query`, `$liveQuery` and `$mutate` for operations on arrays.
+
 ## Devtools
 
 The devtools adapter is a separate entry point. The main entry holds only the injection token
@@ -542,7 +546,22 @@ devtools.action$.subscribe((event) => {
 - This package ships the event bus, not a panel. A UI is up to you; `enableDevTools(name)`
   only appends an `<app-dev-tools>` element to the document (browser only); the component that
   renders it is not part of this package.
-- Use `setMetricsThrottle(ms)` or the `metricsThrottleMs` store option to throttle metrics.
+- Call `registry.emitProxyMetrics()` for all stores or pass a store name for one.
+  There is no polling. A snapshot walks the cached proxies currently reachable from that root.
+  Hits are fast child lookups and misses are resolved child lookups including revalidations.
+  Methods, missing fields and draft writes are excluded. The hit rate ranges from zero to one.
+- `registry.setMetricsThrottle(ms)` limits explicit samples independently per store.
+  The default is zero. A store's `metricsThrottleMs` option takes precedence.
+  Switching adapters or toggling diagnostics resets counters and drops queued deliveries.
+- `setProxyCacheLimit(name, n)` bounds the child cache **per parent** in the named store.
+  The default is 200. At capacity the next insertion resets that parent’s cache.
+  Changing the bound clears existing caches, and zero disables child caching.
+  Data and existing path accessors remain valid. No application values appear in metrics.
+
+Run `npm run build && npm run bench:devtools` to compare repeated tracked reads with
+diagnostics off and on. Set `READS` to choose operations per batch. The output shows
+the median of nine batches after two warm-ups. Counter totals include warm-ups,
+and the explicit metrics request runs outside the timed loop.
 
 ## TypeScript notes
 
@@ -655,7 +674,7 @@ Injectable, `providedIn: 'root'`. The constructor takes an optional `AngularStor
 | | `attachDevtools(adapter \| null)`, `getDevtoolsAdapter()` | Replace or read the adapter. |
 | | `devAction$`, `devReadAction$` | The adapter's streams, or `EMPTY` without one. |
 | | `emitDevAction`, `emitDevReadAction`, `emitProxyMetrics`, `setMetricsThrottle(ms)` | Emission helpers used by the library. |
-| Proxy cache | `setProxyCacheLimit(name, n)`, `getProxyCacheLimit(name)`, `clearProxyCacheLimit(name)` | Per-store proxy cache size. |
+| Proxy cache | `setProxyCacheLimit(name, n)`, `getProxyCacheLimit(name)`, `clearProxyCacheLimit(name)` | Per-parent child capacity configured by store name. |
 | Advanced | `registerStoreInstance(name, instance)`, `createCallableProxy(path, instance, value)` | Used when constructing a `CreateStore` directly. |
 
 ### `createStore` options
@@ -718,7 +737,11 @@ Available on every nested proxy (`store.a.b`):
 Proxy members such as `batch` shadow same-named data. Use the plain state view to write
 those fields and `getComputed(path)` to observe them, or choose another name.
 
-### Devtools contract
+#JSON fields named `query`, `pipeline` or `mutate` take precedence over their bare
+operation aliases on objects. For example, `store.query()` reads a search string.
+Use `$query`, `$liveQuery` and `$mutate` for operations on arrays.
+
+## Devtools contract
 
 `AngularStoreDevtools`: `action$`, `readAction$` (`Observable<DevToolsEvent | null>`),
 `emitAction(event)`, `emitRead(event)`, `getBehaviorKeys(store)`, `getComputedKeys(store)`.

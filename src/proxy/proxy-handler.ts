@@ -11,6 +11,8 @@ import { childPath } from '../internal/path';
 
 /** What a proxy tree needs from its store instance. */
 export interface ProxyHost extends DraftHost {
+  cacheLimit?: number;
+  metrics?: { hits: number; misses: number; lastSample: number };
   readonly strictInvalidPath: boolean;
   readonly strictDeleteUndefined: boolean;
   draft(): unknown;
@@ -22,6 +24,9 @@ export interface ProxyHost extends DraftHost {
 
 export const API_KEYS = new Set(['mutate', '$mutate', 'query', 'pipeline', '$query', '$queryOne', '$liveQuery', '$liveQueryOne']);
 const CHILD_CAP = 200;
+// The symbol is private and used only by explicit diagnostics or cache reconfiguration.
+// Do not keep a second strong reference to every proxy created by a store.
+const INSPECT = Symbol();
 interface CachedChild {
   proxy: unknown;
   version: number;
@@ -52,12 +57,15 @@ class Node implements ProxyHandler<object> {
 
   get(target: object, key: string | symbol): unknown {
     if (typeof key === 'symbol') {
+      if (key === INSPECT) return this;
       if (this.isRoot) return undefined;
       if (key === Symbol.toPrimitive) return this.method('@prim', () => (hint?: string) => toPrimitive(this.value(), hint));
       return key === Symbol.toStringTag ? Reflect.get(target, key) : undefined;
     }
     const hit = this.children?.[key];
-    return hit && hit.version === this.host.core.structureVersion ? hit.proxy : this.miss(key, hit);
+    if (!hit || hit.version !== this.host.core.structureVersion) return this.miss(key, hit);
+    if (this.host.metrics) this.host.metrics.hits++;
+    return hit.proxy;
   }
 
   private miss(key: string, hit?: CachedChild): unknown {
@@ -65,7 +73,13 @@ class Node implements ProxyHandler<object> {
     if (key === '$val') return path ? host.core.read(path) : undefined;
     if (key === '$signal') return path ? host.core.node(normalizeDotPath(path)) : undefined;
     if (key === '$draft' && this.isRoot) return host.draft();
-    if (API_KEYS.has(key)) return host.apiMethod(key, path);
+    if (API_KEYS.has(key)) {
+      // The unprefixed aliases can also be JSON fields (e.g. search.query).
+      // Match the declared proxy type and leave $-prefixed operations available.
+      const owner = key[0] === '$' ? null : host.core.peek(path);
+      if (owner == null || typeof owner !== 'object' || Array.isArray(owner) ||
+          !Object.prototype.hasOwnProperty.call(owner, key)) return host.apiMethod(key, path);
+    }
     if (!this.isRoot) {
       if (key === 'toString') return this.method(key, () => () => stringify(this.value()));
       if (key === 'valueOf') return this.method(key, () => () => Object(this.value()));
@@ -93,6 +107,8 @@ class Node implements ProxyHandler<object> {
       if (getActiveConsumer() !== null && isValidDotPath(child)) host.core.node(normalizeDotPath(child))();
       return undefined;
     }
+    if (host.metrics) host.metrics.misses++;
+    if (host.cacheLimit === 0) return createNode(host, child);
     // A data property called "push" or "length" may become an array member after a reorder.
     const version = path && (key === 'length' || MUTATIONS.has(key) || QUERIES.has(key))
       ? -1 : host.core.structureVersion;
@@ -100,7 +116,7 @@ class Node implements ProxyHandler<object> {
       hit.version = version;
       return hit.proxy;
     }
-    if (!this.children || this.childCount >= CHILD_CAP) {
+    if (!this.children || this.childCount >= (host.cacheLimit ?? CHILD_CAP)) {
       this.children = Object.create(null) as Record<string, CachedChild>;
       this.childCount = 0;
     }
@@ -108,6 +124,19 @@ class Node implements ProxyHandler<object> {
     const proxy = createNode(host, child);
     this.children[key] = { proxy, version };
     return proxy;
+  }
+
+  static inspect(root: unknown, clear: boolean): number {
+    const stack = [root];
+    let size = 0;
+    while (stack.length) {
+      const node = (stack.pop() as { [INSPECT]: Node })[INSPECT];
+      if (!node.children) continue;
+      size += node.childCount;
+      for (const key in node.children) stack.push(node.children[key].proxy);
+      if (clear) { node.children = undefined; node.childCount = 0; }
+    }
+    return size;
   }
 
   /** Stable per node, so detached calls (`const push = list.push`) keep working. */
@@ -146,4 +175,10 @@ export function createNode(host: ProxyHost, path: string): unknown {
 
 export function createRoot(host: ProxyHost): unknown {
   return new Proxy({}, new Node(host, '', true));
+}
+
+
+/** Number of child entries reachable from the root, excluding detached proxies. */
+export function inspectCache(root: unknown, clear = false): number {
+  return Node.inspect(root, clear);
 }

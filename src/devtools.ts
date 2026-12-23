@@ -5,5 +5,5 @@ import { DevService } from './devtools/dev.service';
 
 export { DevService };
 export function provideSignalStoreDevtools(): Provider {
-  return { provide: SIGNAL_STORE_DEVTOOLS, useClass: DevService };
+  return { provide: SIGNAL_STORE_DEVTOOLS, useExisting: DevService };
 }

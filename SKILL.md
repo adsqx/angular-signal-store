@@ -268,6 +268,9 @@ export const appConfig: ApplicationConfig = {
 ```
 
 The provider alone emits nothing; `devActivation(true)` starts the event stream (`DevService.action$`).
+With the adapter active, call `registry.emitProxyMetrics(name)` on demand for cache counts.
+Pass `metricsThrottleMs` to `createStore` to coalesce frequent sample requests by dropping
+those inside the configured interval. Metrics only reach the action stream.
 The package ships the event bus, not a panel. Applications that never import `/devtools` do not
 load it.
 
