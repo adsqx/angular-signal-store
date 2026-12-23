@@ -71,7 +71,7 @@
     "rxjs": "7.8.2",
     "tslib": "^2.8.1",
     "typescript": "5.8.3",
-    "@adsq/jsnq": "git+https://github.com/adsqx/jsnq.git#b5f3abded34f9a27551314d6e755a74c624caf68"
+    "@adsq/jsnq": "git+https://github.com/adsqx/jsnq.git#304ed864b2b745facb0048cce5aa944b21adeeea"
   },
   "keywords": [
     "angular",
