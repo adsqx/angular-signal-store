@@ -206,7 +206,8 @@ The initial data is cloned when `createStore` runs. Everything reactive around i
 demand-driven:
 
 - nested proxies are created on first navigation;
-- path signals and computeds are created on first tracked read;
+- a path gets a readonly Angular signal on first use, while its ancestors can remain
+  structural nodes until read directly;
 - RxJS `BehaviorSubject`s, array query memos and computed selections exist only once you use
   the API that needs them;
 - each node caches up to 200 child proxies and 16 argument identities per array query method;
@@ -481,7 +482,8 @@ const label = toSignal(store.select(() => store.user.name()), { requireSync: tru
 ```
 
 - `getObservable(path)` is backed by a `BehaviorSubject` created on first use.
-- `getComputed(path)` returns the path's `Signal`.
+- `getComputed(path)` returns the path's stable readonly `Signal`. Consumers track the source
+  directly, without an extra `computed` between the path and its readers.
 - `select(project)` returns an `Observable` that emits the projection's current value on
   subscribe and again whenever a path read inside `project` changes (compared with
   `Object.is`). The watcher exists only while there are subscribers. Read through the store
@@ -598,6 +600,63 @@ Use `store.user()` to retain the snapshot at the time of the read.
   Supply the matched type explicitly for a nested search, e.g. `users.$query<Tag>(...)`.
 
 ## Performance
+
+### Path propagation in Chromium
+
+Each column shows a separate comparison against baseline `4f65128`. The first run tests
+direct signal tracking and indexed RxJS delivery at `a52de83`. The second repeats the test
+after the cleanup ordering fix at `a5e30f4`. Both use built packages with Angular 20.3.26
+and JSNQ `304ed864` in Chromium 158.0.8127.0 at normal CPU speed.
+
+Values are **baseline → candidate** in ns per operation, using the median of round means.
+Each run rotated the two builds, discarded six warmups and measured 15 rounds of 3,000
+operations. Each round started with a fresh store.
+
+| Stage | Operation | Run 1 (`a52de83`) | Run 2 (`a5e30f4`) |
+| --- | --- | ---: | ---: |
+| `read` | Navigate four levels and call the leaf | 348 → 415 | 227 → 285 |
+| `write` | Set a deep scalar by path | 1,478 → 745 | 1,092 → 470 |
+| `array-write` | Set a field in one row by path | 898 → 500 | 1,043 → 528 |
+| `state` | Assign from the root of the writable view | 2,955 → 1,263 | 2,780 → 1,188 |
+| `state-cached` | Assign through a retained parent | 1,427 → 415 | 1,277 → 382 |
+| `notify` | Update one row and read 64 projections | 10,158 → 6,400 | 8,398 → 5,533 |
+| `batch-sparse` | Increment eight evenly spaced rows and read 64 projections | 18,012 → 14,118 | 18,122 → 13,993 |
+| `batch-repeat` | Increment the first row eight times and read 64 projections | 14,545 → 9,763 | 20,623 → 13,795 |
+
+The last three stages watch the first 64 of 512 rows. In each stage only row zero among those
+watched changed. Both builds evaluated its projection 3,000 times per round and the other 63
+projections zero times after setup. These measurements exclude component rendering.
+
+Reads slowed down in the short run. A separate read-only run with eight warmups and 17 rounds
+of 60,000 operations measured **271 → 279 ns** (+3%) in run 1 and **299 → 342 ns** (+14%)
+in run 2. Absolute timings varied with the shared host. The minified core including the JSNQ
+path engine grew from 9,783 to 10,257 bytes gzip, then to 10,261 bytes after the cleanup
+ordering fix at `a5e30f4`. Angular and RxJS were external in this size check.
+
+RxJS uses the same path tree to find affected subjects once two or more paths are registered.
+With 512 subscribed row fields, writing only the first field took **70,633 → 881 ns** per
+`setValue` in run 1 and **107,474 → 1,366 ns** in run 2. Both used Node 24.24.0 with RxJS 7.8.2,
+four warmups and 11 measured rounds of 2,000 writes.
+The benchmark checks every emission count and the sum of delivered values. This workload
+measures sparse updates to one hot path. Replacing the whole array can still visit every row.
+
+To reproduce from the store checkout, follow [Stage benchmarks](#stage-benchmarks) to install
+the current build and the sibling runner. Set `CHROMIUM_PATH` to a local Chromium executable.
+
+```sh
+git worktree add --detach ../angular-before 4f65128
+npm ci --prefix ../angular-before
+set -- --require-jsnq=declared angular:base=../angular-before angular:next=.
+node ../jsnq/bench/browser.mjs "$@" --warmup=6 --rounds=15 --iterations=3000 \
+  --rows=512 --observers=64 --writes=8 --depth=4 \
+  --stage=read --stage=write --stage=array-write --stage=state --stage=state-cached \
+  --stage=notify --stage=batch-sparse --stage=batch-repeat
+node ../jsnq/bench/browser.mjs "$@" --stage=read --warmup=8 --rounds=17 --iterations=60000
+node ../jsnq/bench/sizes.mjs "$@"
+npm run --silent bench:rxjs -- ../angular-before .
+```
+
+### Historical proxy and bundle measurements
 
 The repository ships a micro-benchmark, `test/store-throughput-bench.ts`. It measures the raw
 proxy layer with behavior updates disabled and no reactive consumers,
@@ -801,7 +860,7 @@ synchronously, when the outermost batch ends, with the final value.
   (`compilationMode: partial`), compiled against the lowest supported Angular. Your
   application's Angular linker finishes compilation with your own Angular version, which keeps a
   single framework runtime and forward-linker compatibility.
-- **Reactivity.** Path reads are ordinary Angular `computed` signals and the package has no
+- **Reactivity.** Path reads use readonly Angular signals and the package has no
   `zone.js` dependency.
 - **RxJS** `^6.5.3 || ^7.4.0`, **TypeScript** declarations built with 5.8.
 - **Module format.** ESM only (`"type": "module"`, exports map with `.`, `./jsnq`,
