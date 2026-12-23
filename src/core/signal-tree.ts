@@ -1,5 +1,5 @@
 /** Angular signals for observed paths, with sparse invalidation of array ranges. */
-import { computed, signal, type Signal, type WritableSignal } from '@angular/core';
+import { signal, type Signal, type WritableSignal } from '@angular/core';
 import {
   isNumericSegment as isIndex, mergeJsonArrayRanges, type JsonArrayRange as Range,
 } from '@adsq/jsnq/data-engine';
@@ -8,9 +8,11 @@ import { type Data, getIn, isObj, ownChild, segmentsOf } from '../internal/path'
 interface Node {
   readonly key: string;
   readonly parent: Node | null;
-  readonly value: WritableSignal<unknown>;
+  /** A structural ancestor or RxJS-only path needs no Angular producer. */
+  value?: WritableSignal<unknown>;
+  queueSubject?: () => void;
   /** What consumers read: marks the data as observed, then reads `value`. */
-  readonly read: Signal<unknown>;
+  read?: Signal<unknown>;
   /** Existing child nodes. */
   readonly children: Set<Node>;
   /** A canonical array index, or null for a named child. */
@@ -45,7 +47,42 @@ export class SignalTree {
 
   /** The signal of a normalized path (its ancestors get nodes too, so the tree has no gaps). */
   node(path: string): Signal<unknown> {
-    return this.ensure(path).read;
+    const node = this.ensure(path);
+    if (node.read) return node.read;
+    node.value = signal<unknown>(getIn(this.raw(), segmentsOf(path)));
+    return node.read = new Proxy(node.value.asReadonly(), this.reader);
+  }
+
+  // Read the source producer directly. An extra computed here makes Angular poll two
+  // layers for every sibling on each epoch. Forward the readonly signal's identity
+  // and seal only when a consumer actually receives a container.
+  private readonly reader: ProxyHandler<Signal<unknown>> = {
+    apply: read => {
+      const current = read();
+      if (isObj(current)) this.observe();
+      return current;
+    },
+  };
+
+  /** Queue the RxJS path only. Subscribers run after the entire signal tree is current. */
+  watchSubject(path: string, queue: () => void): void {
+    this.ensure(path).queueSubject = queue;
+  }
+
+  unwatchSubject(path: string): void {
+    let node: Node | null | undefined = this.nodes.get(path);
+    if (!node) return;
+    node.queueSubject = undefined;
+    while (node && !node.value && !node.queueSubject && !node.children.size) {
+      this.nodes.delete(path);
+      if (!node.parent) this.topLevel.delete(node);
+      else {
+        node.parent.children.delete(node);
+        node.parent.named.delete(node);
+        path = path.slice(0, path.lastIndexOf('.'));
+      }
+      node = node.parent;
+    }
   }
 
   private ensure(path: string): Node {
@@ -53,10 +90,8 @@ export class SignalTree {
     if (n) return n;
     const dot = path.lastIndexOf('.');
     const parent = dot < 0 ? null : this.ensure(path.slice(0, dot));
-    const segs = segmentsOf(path);
-    const key = segs[segs.length - 1]!;
+    const key = path.slice(dot + 1);
     const index = isIndex(key) ? Number(key) : null;
-    const value = signal<unknown>(getIn(this.raw(), segs));
     n = {
       key,
       parent,
@@ -65,12 +100,8 @@ export class SignalTree {
       tree: 0,
       seen: 0,
       next: undefined,
-      value,
-      read: computed(() => {
-        const current = value();
-        if (isObj(current)) this.observe();
-        return current;
-      }),
+      value: undefined,
+      queueSubject: undefined,
       children: new Set(),
       named: new Set(),
     };
@@ -84,6 +115,7 @@ export class SignalTree {
   }
 
   touch(path: string, range: Range | null): void {
+    if (!this.nodes.size) return; // A first read later in this batch starts from pending data.
     if (this.firstPath === null || this.firstPath === path) {
       this.firstRange = this.firstPath === null ? range : mergeJsonArrayRanges(this.firstRange, range);
       this.firstPath = path;
@@ -95,6 +127,7 @@ export class SignalTree {
 
   publish(next: Data): void {
     const first = this.firstPath;
+    if (first === null) return;
     const firstRange = this.firstRange;
     const more = this.moreTouched;
     this.firstPath = this.firstRange = this.moreTouched = null;
@@ -102,9 +135,12 @@ export class SignalTree {
     this.mark++;
     this.committed = next;
     const queue = this.queue;
-    if (first !== null) this.visit(first, firstRange);
+    this.visit(first, firstRange);
     if (more) for (const [path, range] of more) this.visit(path, range);
-    for (let i = 0; i < queue.length; i++) queue[i]!.value.set(this.valueOf(queue[i]!));
+    for (const node of queue) {
+      node.value?.set(this.valueOf(node));
+      node.queueSubject?.();
+    }
     for (let i = 0; i < queue.length; i++) queue[i]!.next = undefined; // holds no data between commits
     queue.length = 0;
     this.committed = null;

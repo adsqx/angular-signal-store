@@ -1,6 +1,6 @@
 /** `$draft`: a plain-JSON write view. Reads are untracked; writes and array mutators go through the store. */
 import { isForbiddenSegment } from '@adsq/jsnq/data-engine';
-import { childPath, isObj, type Data } from '../internal/path';
+import { childPath, isObj, segmentsOf, type Data } from '../internal/path';
 import type { StoreCore } from '../core/store-core';
 import { MUTATIONS } from '../array/array-ops';
 
@@ -61,12 +61,19 @@ export function draftView(host: DraftHost, path: string, cache: Map<string, obje
 }
 
 function handler(host: DraftHost, path: string, cache: Map<string, object>): ProxyHandler<object> {
+  // Retain path metadata only. Every access resolves the current container,
+  // even when an array is reordered or an ancestor is replaced mid-batch.
+  const segments = segmentsOf(path);
+  let lastKey: string | undefined;
+  let lastPath: string;
   const child = (key: string) => {
+    if (key === lastKey) return lastPath;
     assertStateKey(key);
-    return childPath(path, key);
+    lastKey = key;
+    return lastPath = childPath(path, key);
   };
   const raw = (target: object): object => {
-    const value = host.core.peek(path);
+    const value = host.core.peek(segments);
     return isObj(value) ? value : target;
   };
   let methods: Record<string, unknown> | undefined;

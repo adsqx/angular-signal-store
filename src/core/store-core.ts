@@ -10,7 +10,8 @@
  *   between costs about what in-place mutation does; `batch()` makes one commit.
  */
 import { signal, untracked, type Signal, type WritableSignal } from '@angular/core';
-import { BehaviorSubject } from 'rxjs';
+import type { BehaviorSubject } from 'rxjs';
+import { PathSubjects } from './path-subjects';
 import { isNumericSegment as isIndex, JsonWriteOwnership, type JsonArrayRange as Range } from '@adsq/jsnq/data-engine';
 import { type Data, getIn, isObj, segmentsOf } from '../internal/path';
 import { SignalTree } from './signal-tree';
@@ -23,7 +24,7 @@ export class StoreCore {
   private readonly ownership = new JsonWriteOwnership();
   private readonly tree = new SignalTree(() => this.raw, () => this.seal());
   private readonly listeners = new Set<() => void>();
-  private subjects?: Map<string, BehaviorSubject<unknown>>;
+  private subjects?: PathSubjects;
   behaviorUpdates = true;
   /** Cached paths only need rechecking after deletion or a branch replacement. */
   structureVersion = 0;
@@ -55,8 +56,9 @@ export class StoreCore {
   }
 
   /** Value at `path` for checks only (type, existence, length): does not count as an observation. */
-  peek(path: string): unknown {
-    return path ? getIn(this.raw, segmentsOf(path)) : this.raw;
+  peek(path: string | readonly string[]): unknown {
+    if (!path.length) return this.raw;
+    return getIn(this.raw, typeof path === 'string' ? segmentsOf(path) : path);
   }
 
   /** Marks the data as observed (the next write copies). */
@@ -147,6 +149,7 @@ export class StoreCore {
     this.pending = null;
     if (next !== untracked(this.root)) this.root.set(next);
     this.tree.publish(next);
+    if (!this.listeners.size) return;
     for (const listener of this.listeners) {
       try {
         listener();
@@ -165,28 +168,19 @@ export class StoreCore {
   /** The BehaviorSubject of `path`, kept in sync after each commit when its value's reference changed. */
   subject(path: string): BehaviorSubject<unknown> {
     if (!this.subjects) {
-      const subjects = (this.subjects = new Map());
-      this.onCommit(() => {
-        if (!this.behaviorUpdates) return;
-        for (const [p, s] of subjects) {
-          const v = this.read(p);
-          if (!Object.is(v, s.value)) s.next(v);
-        }
-      });
+      const subjects = this.subjects = new PathSubjects(this.tree, path => this.read(path));
+      this.onCommit(() => { if (this.behaviorUpdates) subjects.flush(); });
     }
-    let s = this.subjects.get(path);
-    if (!s) this.subjects.set(path, (s = new BehaviorSubject(this.read(path))));
-    return s;
+    return this.subjects.get(path);
   }
 
   subjectsObject(): Record<string, BehaviorSubject<unknown>> {
-    return Object.fromEntries(this.subjects ?? []);
+    return this.subjects?.snapshot() ?? {};
   }
 
   /** Completes and drops the subjects at and below `path` (all of them without one). Node signals stay valid. */
   cleanup(path?: string): void {
-    const inside = (k: string) => !path || k === path || k.startsWith(`${path}.`);
-    for (const [k, s] of this.subjects ?? []) if (inside(k)) { s.complete(); this.subjects!.delete(k); }
+    this.subjects?.cleanup(path);
   }
 
   destroy(): void {
