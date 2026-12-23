@@ -61,3 +61,50 @@ const possible: import('rxjs').Observable<number|undefined> = ledger.getObservab
 const badSlot: number = ledger.slot[0]();
 // @ts-expect-error optional ancestors can be absent
 const required: import('rxjs').Observable<number> = ledger.getObservable('profile.id');
+
+// Both views write the same data. The reactive root can still have a field named "state".
+interface App {
+  readonly state: { readonly title: string };
+  readonly pair: readonly [name: string, value: number];
+  readonly rows: readonly { readonly count: number }[];
+  optional?: { nick?: string };
+  empty: null;
+}
+const app = ss.getStore<App>('app');
+const stateTitle: string = app.proxy.state.title();
+const empty: null = app.proxy.empty();
+app.state.state.title = 'A';
+app.state.pair[1] = 3;
+app.batch(state => { state.rows[0].count++; });
+const newLength: number = app.proxy.batch(state => state.rows.push({ count: 2 }));
+const batchValue: boolean = app.proxy.batch(() => true);
+const maybeTitle: string | undefined = app.proxy.optional?.nick?.();
+const tupleValue: number | undefined = app.proxy.readStore('pair[1]');
+const arrayLength: number | undefined = app.proxy.readStore('rows.length');
+app.proxy.setValue('rows[0].count', 3);
+app.proxy.setValue('pair.1', 42);
+app.proxy.setValue('optional', undefined);
+declare const runtimePath: string;
+app.proxy.setValue(runtimePath, 'dynamic');
+// @ts-expect-error a readonly tuple becomes writable without widening either entry
+app.state.pair[1] = 'bad';
+// @ts-expect-error each batch callback preserves exact field types
+app.proxy.batch(state => { state.state.title = false; });
+// @ts-expect-error wrong element type in the writable JSON view
+app.state.rows.push({ count: 'one' });
+// @ts-expect-error the signal view still requires a call
+app.proxy.state.title = 'bad';
+// @ts-expect-error a known path constrains its value
+app.proxy.setValue('rows[0].count', 'bad');
+// @ts-expect-error literal dot path preserves tuple position
+app.proxy.setValueObserve('pair.0', 2);
+// @ts-expect-error known array item type is checked
+app.proxy.updateArrayItem('rows', 0, { count: false });
+// @ts-expect-error predicate inference cannot widen writes
+app.proxy.updateArrayItemByFind('rows', row => row.count === 2, { count: 'bad' });
+// @ts-expect-error optional data can be missing at runtime
+app.proxy.optional.nick();
+const jsnqRows: Item[] = store.items.$query();
+const jsnqOne: Item | null = store.items.$queryOne();
+const jsnqLive: () => Item[] = store.items.$liveQuery();
+const jsnqProjection: () => string | null = store.items.$liveQueryOne<string>();

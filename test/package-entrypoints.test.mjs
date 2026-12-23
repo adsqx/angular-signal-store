@@ -24,6 +24,10 @@ ok(s.users()[0].score === 5 && s.users()[1].score === 0, 'mutate works after imp
 ok(s.users.$query(where('active', '===', false)).length === 1, '$query works after importing the /jsnq entry');
 const live = s.users.$liveQuery(where('score', '>', 1));
 ok(live().length === 1, '$liveQuery works after importing the /jsnq entry');
+const { state } = ss.getStore('pkg-after');
+ok(state === s.$draft, 'the packaged instance exposes the same writable state as the legacy proxy');
+const score = s.batch(json => ++json.users[0].score);
+ok(score === 6 && s.users[0].score() === 6, 'the packaged batch callback writes through the signal tree');
 ok(provideSignalStoreDevtools().provide === SIGNAL_STORE_DEVTOOLS, 'the /devtools entry provides the core injection token');
 
 if (failures) { console.error(`\n${failures} package check(s) failed`); process.exit(1); }
@@ -32,6 +36,6 @@ console.log('\nAll package entry-point checks passed.');
 const { deleteElement } = await import('@adsq/jsnq');
 const retained = s.users();
 s.users.mutate(where('id', '===', 1), update('score', 9), deleteElement());
-if (s.users().length !== 1 || s.users()[0].id !== 2 || retained[0].score !== 5) {
+if (s.users().length !== 1 || s.users()[0].id !== 2 || retained[0].score !== 6) {
   throw new Error('Mixed JSNQ mutation must remove the row without editing a retained snapshot');
 }

@@ -1,0 +1,163 @@
+/** Angular signals for observed paths, with sparse invalidation of array ranges. */
+import { computed, signal, type Signal, type WritableSignal } from '@angular/core';
+import {
+  isNumericSegment as isIndex, mergeJsonArrayRanges, type JsonArrayRange as Range,
+} from '@adsq/jsnq/data-engine';
+import { type Data, getIn, isObj, ownChild, segmentsOf } from '../internal/path';
+
+interface Node {
+  readonly key: string;
+  readonly parent: Node | null;
+  readonly value: WritableSignal<unknown>;
+  /** What consumers read: marks the data as observed, then reads `value`. */
+  readonly read: Signal<unknown>;
+  /** Existing child nodes. */
+  readonly children: Set<Node>;
+  /** A canonical array index, or null for a named child. */
+  readonly index: number | null;
+  /** The non-index ones among them (`length`, named keys), refreshed also by a ranged array write. */
+  readonly named: Set<Node>;
+  /** The commit that last queued this node for a refresh. */
+  mark: number;
+  /** The commit that last queued this node's whole subtree. */
+  tree: number;
+  /** Its value in the commit `seen` (memoized during a commit, so each node reads one key of its parent). */
+  seen: number;
+  next: unknown;
+}
+
+export class SignalTree {
+  private readonly nodes = new Map<string, Node>();
+  private readonly topLevel = new Set<Node>();
+  /** Commit counter: `Node.mark` / `Node.seen` compare against it. */
+  private mark = 0;
+  private committed: Data | null = null;
+  private readonly queue: Node[] = [];
+  /**
+   * Paths written in the open transaction with the array range that can have changed (`null`: the whole
+   * subtree). The first one is kept in fields, so a single write allocates no map.
+   */
+  private firstPath: string | null = null;
+  private firstRange: Range | null = null;
+  private moreTouched: Map<string, Range | null> | null = null;
+
+  constructor(private readonly raw: () => Data, private readonly observe: () => void) {}
+
+  /** The signal of a normalized path (its ancestors get nodes too, so the tree has no gaps). */
+  node(path: string): Signal<unknown> {
+    return this.ensure(path).read;
+  }
+
+  private ensure(path: string): Node {
+    let n = this.nodes.get(path);
+    if (n) return n;
+    const dot = path.lastIndexOf('.');
+    const parent = dot < 0 ? null : this.ensure(path.slice(0, dot));
+    const segs = segmentsOf(path);
+    const key = segs[segs.length - 1]!;
+    const index = isIndex(key) ? Number(key) : null;
+    const value = signal<unknown>(getIn(this.raw(), segs));
+    n = {
+      key,
+      parent,
+      index: index !== null && String(index) === key && index < 0xffffffff ? index : null,
+      mark: 0,
+      tree: 0,
+      seen: 0,
+      next: undefined,
+      value,
+      read: computed(() => {
+        const current = value();
+        if (isObj(current)) this.observe();
+        return current;
+      }),
+      children: new Set(),
+      named: new Set(),
+    };
+    this.nodes.set(path, n);
+    if (!parent) this.topLevel.add(n);
+    else {
+      parent.children.add(n);
+      if (n.index === null) parent.named.add(n);
+    }
+    return n;
+  }
+
+  touch(path: string, range: Range | null): void {
+    if (this.firstPath === null || this.firstPath === path) {
+      this.firstRange = this.firstPath === null ? range : mergeJsonArrayRanges(this.firstRange, range);
+      this.firstPath = path;
+      return;
+    }
+    const more = (this.moreTouched ??= new Map());
+    more.set(path, more.has(path) ? mergeJsonArrayRanges(more.get(path)!, range) : range);
+  }
+
+  publish(next: Data): void {
+    const first = this.firstPath;
+    const firstRange = this.firstRange;
+    const more = this.moreTouched;
+    this.firstPath = this.firstRange = this.moreTouched = null;
+    // Nodes to refresh: the existing ancestors-or-self of each written path and the changed part of its subtree.
+    this.mark++;
+    this.committed = next;
+    const queue = this.queue;
+    if (first !== null) this.visit(first, firstRange);
+    if (more) for (const [path, range] of more) this.visit(path, range);
+    for (let i = 0; i < queue.length; i++) queue[i]!.value.set(this.valueOf(queue[i]!));
+    for (let i = 0; i < queue.length; i++) queue[i]!.next = undefined; // holds no data between commits
+    queue.length = 0;
+    this.committed = null;
+  }
+
+  private queueNode(n: Node): void {
+    if (n.mark === this.mark) return;
+    n.mark = this.mark;
+    this.queue.push(n);
+  }
+
+  /** `n` and its existing descendants. */
+  private queueTree(n: Node): void {
+    if (n.tree === this.mark) return; // an ancestor queued alone can still need its subtree queued
+    n.tree = this.mark;
+    this.queueNode(n);
+    for (const c of n.children) this.queueTree(c);
+  }
+
+  /** Value of `n` in the data being committed (each node reads one key of its parent's memoized value). */
+  private valueOf(n: Node): unknown {
+    if (n.seen === this.mark) return n.next;
+    const holder = n.parent ? this.valueOf(n.parent) : this.committed;
+    n.seen = this.mark;
+    return (n.next = ownChild(holder, n.key));
+  }
+
+  private visit(path: string, range: Range | null): void {
+    const self = path ? this.nodes.get(path) : undefined;
+    let up: Node | null | undefined = self;
+    for (let end = path.lastIndexOf('.'); !up && end > 0; end = path.lastIndexOf('.', end - 1)) up = this.nodes.get(path.slice(0, end));
+    for (; up; up = up.parent) {
+      this.queueNode(up);
+      // An array's named children can change with any write below it: `length`, and keys a copy drops.
+      if (up !== self && up.named.size && Array.isArray(this.valueOf(up))) for (const c of up.named) this.queueTree(c);
+    }
+    if (!path) for (const c of this.topLevel) this.queueTree(c);
+    else if (self && range === null) for (const c of self.children) this.queueTree(c);
+    else if (self) {
+      for (const c of self.named) this.queueTree(c);
+      const { from, until } = range!;
+      if (until - from < self.children.size) {
+        for (let i = from; i < until; i++) {
+          const child = this.nodes.get(`${path}.${i}`);
+          if (child) this.queueTree(child);
+        }
+      } else {
+        // A wide splice in a huge array only pays for the children observed by consumers.
+        for (const child of self.children) {
+          const index = child.index;
+          if (index !== null && index >= from && index < until) this.queueTree(child);
+        }
+      }
+    }
+  }
+}

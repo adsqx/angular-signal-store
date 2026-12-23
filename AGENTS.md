@@ -6,8 +6,8 @@ from `README.md`.
 ## What this package is
 
 `@adsq/angular-signal-store` — an Angular reactive store built on a callable nested proxy.
-Reading a path (`store.user.name()`) subscribes the caller to that exact path; assigning to
-it (`store.user.name = 'Ada'`) wakes only that path's consumers.
+Reading a path (`store.user.name()`) subscribes the caller to that exact path; assigning through
+`state.user.name = 'Ada'` in `store.batch(state => …)` refreshes that path and its ancestors.
 
 **The full API reference for agents lives in [`SKILL.md`](./SKILL.md)** — read it before
 writing code that uses the store. It is written in the [Agent Skills](https://agentskills.io)
@@ -17,20 +17,14 @@ JSNQ. Consumers of the published package can install it as a skill; see the READ
 
 ## Repository layout
 
-- `src/core/` — `signal-store.service.ts` (`SignalStore`: registry, factory, waiters via
-  `store-factory.ts` / `store-waiters.ts`), `create-store.class.ts` + `create-store.base.ts`
-  (the exported `CreateStore` facade; array methods are installed from `array-forwarders.ts`
-  and typed in `create-store.types.ts`), `create-store.core.ts` (`CreateStoreService`),
-  `mutation.ts` (the single write pipeline), `store-devtools.ts`, `store-select.ts`, the
-  `jsnq-contract.ts` / `devtools-contract.ts` seams.
-- `src/core/wake/` — the wake engine (version bumps, ancestor cache, wake modes).
-- `src/core/services/` — behavior, computed, version and proxy-cache managers.
-- `src/proxy/` — the callable nested proxy: `proxy-node.ts` (per-node state and the shared
-  traps — the hot path), `proxy-resolve.ts` (cold special-name lookup),
-  `array-proxy-methods.ts`, `proxy-factory.class.ts`, `store-writes.ts`, and `pipeline/` (the
-  jsnq `mutate` / `query` / `$query*` / `$liveQuery*` surface).
-- `src/operations/`, `src/utils/` — typed array operations, `PathUtils` (a facade over the jsnq dot
-  paths in `@adsq/jsnq/data-engine`, shared with the Solid store), flat store map, scheduling.
+- `src/core/` — `signal-store.ts` (Angular registry and waiters), `create-store.ts` (public
+  store API), `store-core.ts` (copy-on-write, transactions and RxJS) and `signal-tree.ts`
+  (per-path signals and sparse invalidation). `jsnq-contract.ts` connects the optional bridge.
+- `src/proxy/` — callable paths in `proxy-handler.ts`, the plain write view in `draft.ts`,
+  per-node query memoization in `array-queries.ts`, and the public proxy types in `types.ts`.
+- `src/array/` — shared native operations and the path-based fluent chain.
+- `src/internal/` — path helpers using `@adsq/jsnq/data-engine`.
+- `src/jsnq.ts` — optional query pipeline registration, exposed as the `/jsnq` secondary entry.
 - `src/devtools/` — optional adapter, exposed as the `/devtools` secondary entry point.
 - `test/` — headless smoke and throughput bench (run under `bun`, no browser needed).
 

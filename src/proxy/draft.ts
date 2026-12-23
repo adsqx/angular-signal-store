@@ -1,8 +1,15 @@
 /** `$draft`: a plain-JSON write view. Reads are untracked; writes and array mutators go through the store. */
-import { isObj, type StoreCore } from './core';
-import { MUTATIONS } from './arrays';
+import { isForbiddenSegment } from '@adsq/jsnq/data-engine';
+import { childPath, isObj, type Data } from '../internal/path';
+import type { StoreCore } from '../core/store-core';
+import { MUTATIONS } from '../array/array-ops';
 
-const REWRITERS = new Set(['fill', 'copyWithin']);
+// A property is one segment. Never reinterpret a literal key as a path into another branch.
+function assertStateKey(key: string): void {
+  if (!key || /[.\\\[]/.test(key)) throw new TypeError('Ambiguous state key: ' + JSON.stringify(key));
+}
+
+const RETURNS_RECEIVER = new Set(['sort', 'reverse', 'fill', 'copyWithin']);
 const VIEWS = new WeakMap<object, { core: StoreCore; path: string }>();
 
 export interface DraftHost {
@@ -14,20 +21,20 @@ export interface DraftHost {
 
 /** Resolve draft views against their source, even inside a new object/array.
  * Copy only containers with a substituted child. Ordinary data keeps its identity. */
-function unwrap(value: unknown): unknown {
+export function unwrap(value: unknown): unknown {
   if (!isObj(value)) return value;
-  return resolveViews(value, new Set());
+  return resolveViews(value);
 }
 
-function resolveViews(value: Record<string, unknown>, parents: Set<object>): unknown {
+function resolveViews(value: Record<string, unknown>, parents?: Set<object>): unknown {
   const view = VIEWS.get(value);
   if (view) return view.core.read(view.path);
-  if (parents.has(value)) throw new TypeError('Circular data cannot be written through a draft');
-  parents.add(value);
+  if (parents?.has(value)) throw new TypeError('Circular data cannot be written through a draft');
   let result = value;
   for (const key of Object.keys(value)) {
     const child = value[key];
     if (!isObj(child)) continue;
+    (parents ??= new Set()).add(value);
     const next = resolveViews(child, parents);
     if (child === next) continue;
     if (result === value) {
@@ -35,12 +42,12 @@ function resolveViews(value: Record<string, unknown>, parents: Set<object>): unk
     }
     result[key] = next;
   }
-  parents.delete(value);
+  parents?.delete(value);
   return result;
 }
 
-export function draftView(host: DraftHost, path: string, cache: Map<string, object>): unknown {
-  const value = path ? host.core.read(path) : host.core.data;
+/** Navigation never exposes a container, so it need not seal the write generation. */
+export function draftView(host: DraftHost, path: string, cache: Map<string, object>, value = host.core.peek(path)): unknown {
   if (!isObj(value)) return value;
   const array = Array.isArray(value);
   let proxy = cache.get(path);
@@ -54,44 +61,34 @@ export function draftView(host: DraftHost, path: string, cache: Map<string, obje
 }
 
 function handler(host: DraftHost, path: string, cache: Map<string, object>): ProxyHandler<object> {
-  const child = (key: string) => (path ? `${path}.${key}` : key);
+  const child = (key: string) => {
+    assertStateKey(key);
+    return childPath(path, key);
+  };
   const raw = (target: object): object => {
-    const value = path ? host.core.read(path) : host.core.data;
+    const value = host.core.peek(path);
     return isObj(value) ? value : target;
   };
+  let methods: Record<string, unknown> | undefined;
   const h: ProxyHandler<object> = {
     get(target, key, receiver) {
       if (typeof key === 'symbol') return Reflect.get(target, key, receiver);
-      const cur = raw(target);
-      if (Array.isArray(target)) {
-        if (MUTATIONS.has(key)) {
-          return (...args: unknown[]) => {
-            const result = host.arrayMutation(path, key, args.map(unwrap));
-            return key === 'sort' || key === 'reverse' ? receiver : result;
-          };
-        }
-        if (REWRITERS.has(key)) {
-          return (...args: unknown[]) => {
-            const next = (cur as unknown[]).slice();
-            (Array.prototype as unknown as Record<string, (...a: unknown[]) => unknown>)[key].apply(next, args.map(unwrap));
-            host.set(path, next);
-            return receiver;
-          };
-        }
+      if (isForbiddenSegment(key)) return undefined;
+      if (Array.isArray(target) && MUTATIONS.has(key)) {
+        const bound = methods ??= Object.create(null) as Record<string, unknown>;
+        return bound[key] ??= (...args: unknown[]) => {
+          const result = host.arrayMutation(path, key, args);
+          return RETURNS_RECEIVER.has(key) ? receiver : result;
+        };
       }
-      return Object.hasOwn(cur, key) ? draftView(host, child(key), cache) : Reflect.get(target, key, receiver);
+      const cur = raw(target);
+      if (!Object.hasOwn(cur, key)) return Reflect.get(target, key, receiver);
+      const value = (cur as Data)[key];
+      return isObj(value) ? draftView(host, child(key), cache, value) : value;
     },
-    set(target, key, value) {
+    set(_target, key, value) {
       if (typeof key === 'symbol') return false;
-      const cur = raw(target);
-      if (key === 'length' && Array.isArray(cur)) {
-        const length = Number(value);
-        if (!Number.isInteger(length) || length < 0 || length > 0xffff_ffff) throw new RangeError('Invalid array length');
-        if (length < cur.length) host.arrayMutation(path, 'splice', [length, cur.length - length]);
-        else if (length > cur.length) host.set(path, Object.assign(cur.slice(), { length }));
-        return true;
-      }
-      host.set(child(key), unwrap(value));
+      host.set(child(key), value);
       return true;
     },
     deleteProperty(_target, key) {
@@ -112,7 +109,7 @@ function handler(host: DraftHost, path: string, cache: Map<string, object>): Pro
       }
       const descriptor = Reflect.getOwnPropertyDescriptor(cur, key);
       if (!descriptor) return undefined;
-      if (typeof key === 'string' && 'value' in descriptor) descriptor.value = draftView(host, child(key), cache);
+      if (typeof key === 'string' && isObj(descriptor.value)) descriptor.value = draftView(host, child(key), cache, descriptor.value);
       descriptor.configurable = true;
       return descriptor;
     },

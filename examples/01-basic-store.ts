@@ -22,24 +22,23 @@ const store = signalStore.createStore<AppState>({
   dashboard: { tiles: 12 },
 }, 'app');
 
-// The declared type of a leaf is callable, so assignments go through a plain-state view of
-// the same proxy. Reads always go through `store`.
-const draft = store.$draft;
+// The instance exposes the same data as a writable JSON view. Reads here are untracked.
+const { state } = signalStore.getStore<AppState>('app');
 
 section('reads and writes');
 check('read a leaf', store.user.name(), 'Ann');
-draft.user.name = 'Ada';
+state.user.name = 'Ada';
 check('assignment writes', store.user.name(), 'Ada');
-store.setValue('dashboard.tiles', 13); // also writes, but any path and value compile
+store.setValue('dashboard.tiles', 13); // the literal path checks the value type
 check('setValue writes', store.dashboard.tiles(), 13);
 check('read a branch', store.user(), { name: 'Ada', tags: ['admin'] });
 
 section('missing paths, undefined and delete');
 check('a missing path reads as undefined', store.user.preferences, undefined);
-draft.user.preferences = {};
-draft.user.preferences.theme = 'dark';
+state.user.preferences = {};
+state.user.preferences.theme = 'dark';
 check('dynamic keys work once the parent exists', store.user.preferences?.theme?.(), 'dark');
-draft.user.preferences.theme = undefined; // assigning undefined removes the key
+state.user.preferences.theme = undefined; // assigning undefined removes the key
 check('undefined removes the key', store.user.preferences?.theme, undefined);
 
 section('fine-grained wake');
@@ -53,7 +52,7 @@ const readAll = () => [name(), tiles(), user()];
 readAll();
 [nameRuns, tilesRuns, userRuns] = [0, 0, 0];
 
-draft.user.name = 'Grace';
+state.user.name = 'Grace';
 readAll();
 check('a write re-runs the consumer of that path', nameRuns, 1);
 check('...and the consumer of its parent branch', userRuns, 1);
@@ -61,9 +60,9 @@ check('...but not unrelated consumers', tilesRuns, 0);
 
 section('batch');
 const summary = computed(() => `${store.user.name()} / ${store.dashboard.tiles()}`);
-const result = store.batch(() => {
-  draft.user.name = 'Linus';
-  draft.dashboard.tiles = 16;
+const result = store.batch(state => {
+  state.user.name = 'Linus';
+  state.dashboard.tiles = 16;
   check('readStore sees a batched write immediately', store.readStore('dashboard.tiles'), 16);
   return 'done';
 });
@@ -71,7 +70,7 @@ check('batch returns the callback result', result, 'done');
 check('consumers see the whole batch', summary(), 'Linus / 16');
 try {
   store.batch(() => {
-    draft.user.name = 'Ken';
+    state.user.name = 'Ken';
     throw new Error('boom');
   });
 } catch {
